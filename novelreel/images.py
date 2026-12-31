@@ -34,6 +34,8 @@ def _call(url: str, headers: dict, **options) -> dict:
             if attempt == 4:
                 raise RuntimeError(f"Mất kết nối tới nguồn vẽ tranh ({type(error).__name__})") from None
             reply = None
+        if reply is not None and reply.status_code == 429 and re.search(r"daily free allocation|\b3036\b", reply.text):
+            raise NotReady("Đã hết hạn mức miễn phí hôm nay của Cloudflare. Hạn mức mở lại lúc 7 giờ sáng (giờ Việt Nam), lúc đó bấm Vẽ để làm tiếp")
         if reply is not None and reply.status_code not in (429, 500, 502, 503, 504):
             break
         if attempt < 4:
@@ -107,6 +109,18 @@ def fal(prompt: str, refs: list[bytes], tall: bool) -> bytes:
     return _fetch(reply["images"][0])
 
 
+def cloudflare(prompt: str, refs: list[bytes], tall: bool) -> bytes:
+    """Workers AI. Mọi trường đều gửi dạng multipart, tranh mẫu phải nhỏ hơn 512x512."""
+    token, account = _key("CLOUDFLARE_API_TOKEN"), _key("CLOUDFLARE_ACCOUNT_ID")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", account):
+        raise NotReady("Account ID của Cloudflare phải là 32 ký tự gồm số và chữ a-f")
+    fields = {"prompt": prompt, "width": "864" if tall else "1536", "height": "1536" if tall else "864"}
+    files = [(name, (None, value)) for name, value in fields.items()] + [(f"input_image_{n}", (f"{n}.jpg", small(r, 511), "image/jpeg")) for n, r in enumerate(refs[:4])]
+    model = config.get("CLOUDFLARE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
+    reply = _call(f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}", {"Authorization": f"Bearer {token}"}, files=files)
+    return _fetch({"b64_json": (reply.get("result") or {}).get("image")})
+
+
 def gemini(prompt: str, refs: list[bytes], tall: bool) -> bytes:
     model = config.get("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3")
     body = {"contents": [{"parts": [*({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(r).decode()}} for r in refs), {"text": prompt}]}],
@@ -143,8 +157,8 @@ def _openai_style(base: str, headers: dict, model: str, prompt: str, refs: list[
     return _fetch(_call(f"{base}/images/generations", headers, json={**fields, "n": 1})["data"][0])
 
 
-SOURCES = {"agnes": agnes, "fal": fal, "gemini": gemini, "openai": openai, "local": local}  # kaggle vẽ theo lô, xem draw()
-KEYS = {"agnes": "AGNES_API_KEY", "fal": "FAL_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY", "kaggle": "KAGGLE_API_TOKEN", "local": "LOCAL_IMAGE_URL"}
+SOURCES = {"agnes": agnes, "cloudflare": cloudflare, "fal": fal, "gemini": gemini, "openai": openai, "local": local}  # kaggle vẽ theo lô, xem draw()
+KEYS = {"agnes": "AGNES_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN", "fal": "FAL_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY", "kaggle": "KAGGLE_API_TOKEN", "local": "LOCAL_IMAGE_URL"}
 
 
 def source() -> str:
@@ -325,59 +339,69 @@ def failed_scene(key: str, number: int, why: str) -> None:
     project.edit(key, lambda p: [s.update(error=why[:300]) for s in p["scenes"] if s["id"] == number])
 
 
+def plan(key: str, only: list[int] | None) -> tuple[list[dict], dict[str, bytes], dict[str, str]]:
+    """Một lô cho máy GPU ở xa: (việc cần vẽ, tranh mẫu, {số: tên} của các chân dung phải vẽ trước)."""
+    data = project.load(key)
+    size = {"width": 864, "height": 1536} if data["shape"] == "tall" else {"width": 1536, "height": 864}
+    items, files, people = [], {}, {}
+
+    def refs(art: list[dict]) -> list[str]:
+        names = []
+        for a in art:
+            if a.get("later"):
+                names.append(a["file"])
+                continue
+            name = f"r{a['id']}{'-' + '-'.join(str(round(v * 100)) for v in a['box']) if a.get('box') else ''}.jpg"
+            files.setdefault(name, sample(key, a, 896))
+            names.append(name)
+        return names
+
+    for n, (person, prompt, style) in enumerate(unseen(data) if only is None else [], 1):
+        items.append({"name": f"p{n}.jpg", "prompt": prompt, "refs": refs(style), "width": 896, "height": 1152})
+        people[str(n)] = person["name"]
+        data["art"].append({"id": -n, "file": f"p{n}.jpg", "who": [person["name"]], "later": True, "about": "", "solo": True})
+        person["art"] = -n
+    for s in data["scenes"]:
+        if s["id"] in only if only is not None else not s["picture"] and not s["original"]:
+            art, notes = references(data, s)
+            items.append({"name": f"s{s['id']}.jpg", "prompt": describe(data, s, notes), "refs": refs(art), **size})
+    return items, files, people
+
+
+def receive(key: str, name: str, picture: bytes | None, why: str, people: dict[str, str]) -> bool:
+    """Nhận một tranh của lô: s12.jpg là cảnh 12, p1.jpg là chân dung mẫu số 1."""
+    kind, number = name[0], int(name[1:-4])
+    try:
+        if picture is None:
+            raise RuntimeError(why)
+        picture = checked(picture)
+        if kind == "s":
+            keep(key, number, picture)
+        else:
+            keep_portrait(key, people[str(number)], picture)
+        return True
+    except (RuntimeError, ValueError) as error:
+        if kind == "s":
+            failed_scene(key, number, str(error))
+        return False
+
+
 def batch(key: str, only: list[int] | None) -> int:
     """Kaggle: gửi mọi tranh trong một lô, cả chân dung mẫu, vì mỗi lần mở máy GPU mất nhiều phút."""
-    failed, count = [], []
+    came = {}
 
     def arrived(name: str, picture: bytes | None, why: str) -> None:
-        kind, number = name[0], int(name[1:-4])
-        try:
-            if picture is None:
-                raise RuntimeError(why)
-            picture = checked(picture)
-            if kind == "s":
-                keep(key, number, picture)
-            else:
-                person = project.load(key)["kaggle"]["people"][str(number)]
-                keep_portrait(key, person, picture)
-        except (RuntimeError, ValueError) as error:
-            failed.append(name)
-            if kind == "s":
-                failed_scene(key, number, str(error))
-        count.append(name)
+        came[name] = receive(key, name, picture, why, project.load(key)["kaggle"]["people"])
 
     try:
         if remote.collect(key, arrived) and only is not None:
-            only = [n for n in only if f"s{n}.jpg" not in count]  # vừa lấy về rồi
-        data = project.load(key)
-        size = {"width": 864, "height": 1536} if data["shape"] == "tall" else {"width": 1536, "height": 864}
-        items, files, people = [], {}, {}
-
-        def refs(art: list[dict]) -> list[str]:
-            names = []
-            for a in art:
-                if a.get("later"):
-                    names.append(a["file"])
-                    continue
-                name = f"r{a['id']}{'-' + '-'.join(str(round(v * 100)) for v in a['box']) if a.get('box') else ''}.jpg"
-                files.setdefault(name, sample(key, a, 896))
-                names.append(name)
-            return names
-
-        for n, (person, prompt, style) in enumerate(unseen(data) if only is None else [], 1):
-            items.append({"name": f"p{n}.jpg", "prompt": prompt, "refs": refs(style), "width": 896, "height": 1152})
-            people[str(n)] = person["name"]
-            data["art"].append({"id": -n, "file": f"p{n}.jpg", "who": [person["name"]], "later": True, "about": "", "solo": True})
-            person["art"] = -n
-        for s in data["scenes"]:
-            if s["id"] in only if only is not None else not s["picture"] and not s["original"]:
-                art, notes = references(data, s)
-                items.append({"name": f"s{s['id']}.jpg", "prompt": describe(data, s, notes), "refs": refs(art), **size})
+            only = [n for n in only if f"s{n}.jpg" not in came]  # vừa lấy về rồi
+        items, files, people = plan(key, only)
         if items:
             remote.run(key, items, files, people, arrived)
     except remote.Refused as error:
         raise NotReady(str(error)) from None
-    return len(failed)
+    return list(came.values()).count(False)
 
 
 def draw(key: str, only: list[int] | None = None) -> int:

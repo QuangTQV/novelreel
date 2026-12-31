@@ -10,7 +10,46 @@ import sys
 import threading
 import time
 
-OUT = "/kaggle/working"
+# Trên Colab hai thư mục này được đổi bằng biến môi trường.
+IN, OUT = os.environ.get("NOVELREEL_IN", "/kaggle/input"), os.environ.get("NOVELREEL_OUT", "/kaggle/working")
+
+
+def light_attention(torch):
+    """GPU T4 không có bfloat16 thật nên PyTorch dùng cách tính attention tốn nhiều GB. Tính bằng float16 với nhân tiết kiệm,
+    không được thì chia nhỏ theo từng nhóm hàng. Kết quả như nhau, chỉ khác bộ nhớ."""
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    plain, told = torch.nn.functional.scaled_dot_product_attention, set()
+
+    def say(text):
+        if text not in told:
+            told.add(text)
+            print("attention:", text, flush=True)
+
+    def pieces(q, k, v, scale):
+        scale = scale or q.shape[-1] ** -0.5
+        step = max(1, 256 * 2 ** 20 // (4 * k.shape[-2] * max(1, q[..., 0, 0].numel())))  # mỗi lần khoảng 256 MB
+        turned = k.transpose(-1, -2)
+        return torch.cat([torch.softmax((q[..., i:i + step, :] @ turned * scale).float(), -1).to(v.dtype) @ v for i in range(0, q.shape[-2], step)], -2)
+
+    def attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, **more):
+        if attn_mask is not None or is_causal or dropout_p or query.dtype != torch.bfloat16:
+            return plain(query, key, value, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal, scale=scale, **more)
+        half = [t.to(torch.float16) for t in (query, key, value)]
+        if "chia nhỏ" not in told:
+            try:
+                with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
+                    out = plain(*half, scale=scale)
+                say("nhân tiết kiệm")
+                return out.to(query.dtype)
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except RuntimeError as error:
+                print(str(error)[:300], flush=True)
+        say("chia nhỏ")
+        return pieces(query, key, value, scale)
+
+    torch.nn.functional.scaled_dot_product_attention = attention
 
 
 def engines(job):
@@ -34,15 +73,44 @@ def engines(job):
     del pipe
     gc.collect()
     torch.cuda.empty_cache()
+    light_attention(torch)
 
     def painter(gpu):
         own = Flux2KleinPipeline.from_pretrained(model, text_encoder=None, tokenizer=None, torch_dtype=kind).to(f"cuda:{gpu}")
         own.set_progress_bar_config(disable=True)
+        decode = own.vae.decode
 
-        def paint(item, refs):
+        def decode_alone(*args, **more):
+            """Lúc giải mã tranh thì model vẽ tạm ra RAM, nhường khoảng 8 GB bộ nhớ GPU."""
+            own.transformer.to("cpu")
+            torch.cuda.empty_cache()
+            try:
+                return decode(*args, **more)
+            finally:
+                torch.cuda.empty_cache()
+                own.transformer.to(f"cuda:{gpu}")
+
+        own.vae.decode = decode_alone
+
+        def once(item, refs):
             with torch.inference_mode():
                 return own(image=refs or None, prompt_embeds=hints[item["name"]].to(f"cuda:{gpu}"), width=item["width"], height=item["height"],
                            num_inference_steps=4, guidance_scale=1.0, generator=torch.Generator("cpu").manual_seed(item["seed"])).images[0]
+
+        def paint(item, refs):
+            try:
+                picture = once(item, refs)
+            except torch.cuda.OutOfMemoryError as error:
+                print("thiếu bộ nhớ, thử lại nhẹ hơn:", str(error)[:200], flush=True)
+                picture = None
+            if picture is None:  # thử lại ngoài khối except, vì lỗi còn giữ các mảng cũ
+                gc.collect()
+                torch.cuda.empty_cache()
+                if hasattr(own.vae, "enable_tiling"):
+                    own.vae.enable_tiling()
+                picture = once(item, [ref.resize((ref.width * 2 // 3, ref.height * 2 // 3)) for ref in refs])
+            print(f"GPU {gpu} dùng nhiều nhất {torch.cuda.max_memory_allocated(gpu) / 2 ** 30:.1f} GB", flush=True)
+            return picture
 
         return paint
 
@@ -95,7 +163,7 @@ def draw_all(job, folder, out, painters, until):
 
 def main():
     began = time.time()
-    found = glob.glob("/kaggle/input/**/job.json", recursive=True)
+    found = glob.glob(IN + "/**/job.json", recursive=True)
     if not found:
         raise RuntimeError("Không thấy job.json trong dữ liệu đầu vào")
     with open(found[0], encoding="utf-8") as file:

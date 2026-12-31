@@ -7,7 +7,9 @@ from . import config, llm
 KEY, TEXT, SWITCH = "key", "text", "switch"
 GROUPS = [
     ("Vẽ tranh", [
-        ("IMAGE_SOURCE", "Nguồn vẽ tranh", ("", "agnes", "fal", "gemini", "openai", "kaggle", "local"), "", "kaggle: GPU miễn phí, máy yếu vẫn vẽ được. local: máy chủ vẽ tranh của bạn. Để trống thì dùng nguồn đầu tiên có khóa. Cả video chỉ dùng một nguồn cho đều nét"),
+        ("IMAGE_SOURCE", "Nguồn vẽ tranh", ("", "cloudflare", "agnes", "fal", "gemini", "openai", "kaggle", "local"), "", "cloudflare: miễn phí khoảng 65 tranh mỗi ngày. kaggle: GPU miễn phí theo lô. local: máy chủ vẽ tranh của bạn. Để trống thì dùng nguồn đầu tiên có khóa. Cả video chỉ dùng một nguồn cho đều nét"),
+        ("CLOUDFLARE_ACCOUNT_ID", "Cloudflare: Account ID", TEXT, "", "Có trong trang Workers AI của dash.cloudflare.com, 32 ký tự"),
+        ("CLOUDFLARE_API_TOKEN", "Cloudflare: token", KEY, "", "Tạo token với mẫu Workers AI. Gói miễn phí hết hạn mức thì chờ hôm sau, gói trả phí thì tính tiền thêm"),
         ("AGNES_API_KEY", "Agnes: khóa", KEY, "", "Được quảng cáo là miễn phí. Lấy ở platform.agnes-ai.com"),
         ("KAGGLE_API_TOKEN", "Kaggle: token", KEY, "", "Tạo ở kaggle.com/settings/api. Tài khoản phải xác minh số điện thoại. Điều khoản Kaggle chỉ cho dùng cá nhân, phi thương mại: đừng dùng cho video kiếm tiền"),
         ("FAL_KEY", "fal.ai: khóa", KEY, "", "FLUX.2 klein mặc định khoảng 0,03-0,05 USD một tranh kèm tranh mẫu. FLUX 3 Klein rẻ hơn, xem ô model"),

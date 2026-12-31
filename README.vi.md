@@ -68,11 +68,24 @@ Cần hai thứ, đều chỉnh trong trang **Cài đặt**.
 | `agnes` | agnes-image-2.5-flash | Được quảng cáo là miễn phí, hãy tự xem điều khoản và hạn mức |
 | `fal` | FLUX.2 klein 9B | 0,011 USD mỗi megapixel, tính cả tranh mẫu: khoảng 0,03-0,05 USD một tranh. Đổi `FAL_MODEL` sang `blackforestlabs/flux-3/klein` thì khoảng 0,011 USD |
 | `gemini` | gemini-nano-banana-3 | Xem bảng giá của Google |
+| `cloudflare` | FLUX.2 klein 4B trên Workers AI | Miễn phí khoảng 65 tranh mỗi ngày (10.000 neuron). Xem bên dưới |
 | `kaggle` | FLUX.2 klein 4B trên GPU của Kaggle | Miễn phí, chỉ cho dùng cá nhân, phi thương mại. Xem bên dưới |
 | `local` | Máy chủ của bạn, có API ảnh kiểu OpenAI | Miễn phí, cần máy đủ mạnh |
 | `openai` | gpt-image-2 | Xem bảng giá của OpenAI. Dịch vụ có API ảnh kiểu OpenAI cũng dùng được, chỉ cần đổi `OPENAI_IMAGE_URL` |
 
 Mỗi video chỉ dùng một nguồn, vì mỗi nguồn vẽ một kiểu.
+
+### Vẽ miễn phí bằng Cloudflare, dễ nhất cho máy yếu
+
+1. Tạo tài khoản tại [dash.cloudflare.com](https://dash.cloudflare.com), mở **Workers AI**, chọn dùng **REST API**.
+2. Tạo token Workers AI và chép **Account ID**, dán cả hai vào **Cài đặt**.
+3. Chọn nguồn `cloudflare` rồi vẽ như bình thường.
+
+Con số 65 tranh tính từ [bảng giá](https://developers.cloudflare.com/workers-ai/platform/pricing/) với tranh 1536x864 và ba tranh mẫu. Hết hạn mức thì hôm sau bấm vẽ để làm tiếp. Cloudflare chỉ nhận tranh mẫu nhỏ hơn 512x512, nên chi tiết nhỏ của nhân vật có thể kém hơn.
+
+### Vẽ bằng Google Colab, tự bấm chạy
+
+Trong trang dự án, mở **Vẽ bằng Google Colab**, tải notebook, đưa lên [Colab](https://colab.research.google.com), chọn T4 GPU rồi bấm **Run all**. Xong thì đưa file `novelreel-colab.zip` về trang dự án. NovelReel không tự điều khiển Colab vì [bản miễn phí không cho phép](https://research.google.com/colaboratory/faq.html).
 
 ### Vẽ bằng GPU của Kaggle, máy yếu vẫn dùng được
 
@@ -140,6 +153,7 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | Kịch bản bám nguyên văn và bước đối chiếu | Chạy thật bằng Claude với cùng truyện ngắn đó. Truyện dài mới qua test tự động |
 | Chiều sâu, cận cảnh, mưa, tuyết, hoa, tàn lửa | Đã dựng và xem khung hình trên tranh thật |
 | Vẽ bằng Kaggle | **Chưa chạy trên Kaggle thật.** Mới thử với công cụ Kaggle giả lập |
+| Cloudflare, notebook Colab | Mới qua test tự động, chưa chạy với tài khoản thật |
 | Giọng Google và VieNeu | Mới thử với máy chủ giả |
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
@@ -169,7 +183,7 @@ uv run python -m pytest
 | [story.py](novelreel/story.py) | Hồ sơ nhân vật, kịch bản, chia cảnh |
 | [images.py](novelreel/images.py) | Tranh mẫu, lời nhắc và nguồn vẽ tranh |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Giọng, phụ đề, video |
-| [remote.py](novelreel/remote.py), [worker.py](novelreel/worker.py) | Vẽ trên GPU của Kaggle |
+| [remote.py](novelreel/remote.py), [colab.py](novelreel/colab.py), [worker.py](novelreel/worker.py) | Vẽ trên GPU của Kaggle và Colab |
 | [depth.py](novelreel/depth.py), [effects.py](novelreel/effects.py) | Chiều sâu, mưa, tuyết |
 | [web.py](novelreel/web.py), [static](novelreel/static) | Giao diện |
 

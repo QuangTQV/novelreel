@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from novelreel import book, config, depth, effects, images, llm, project, remote, render, settings, stop, story, tts, web, worker
+from novelreel import book, colab, config, depth, effects, images, llm, project, remote, render, settings, stop, story, tts, web, worker
 
 TEXT = """Chương 1: Cơn mưa
 Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
@@ -792,3 +792,54 @@ def test_home_page_never_blocks_saving(tmp_path):
 def test_links_are_not_accepted_as_keys(value):
     with pytest.raises(ValueError, match="không phải khóa"):
         settings.save({"KAGGLE_API_TOKEN": value})
+
+
+def test_cloudflare_request_and_daily_limit(tmp_path, monkeypatch):
+    sent = []
+
+    def post(url, headers=None, timeout=None, **options):
+        sent.append((url, headers, dict((name, value) for name, value in options["files"])))
+        if len(sent) > 1:
+            return httpx.Response(429, text='{"errors":[{"code":3036,"message":"you have used up your daily free allocation of 10,000 neurons"}]}', request=httpx.Request("POST", url))
+        return httpx.Response(200, json={"success": True, "result": {"image": base64.b64encode(jpeg("green")).decode()}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "bi-mat")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "a" * 32)
+    assert images.source() == "cloudflare"
+    assert images.checked(images.cloudflare("Lan", [jpeg("red", (1000, 1500))], False))
+    url, headers, files = sent[0]
+    assert "bi-mat" not in url and "a" * 32 in url and headers["Authorization"] == "Bearer bi-mat"
+    assert files["prompt"] == (None, "Lan") and files["width"][1] == "1536"
+    assert max(Image.open(io.BytesIO(files["input_image_0"][1])).size) < 512
+    with pytest.raises(images.NotReady, match="hết hạn mức"):
+        images.cloudflare("Lan", [], False)
+    assert len(sent) == 2
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "../x")
+    with pytest.raises(images.NotReady, match="Account ID"):
+        images.cloudflare("Lan", [], False)
+
+
+def test_colab_notebook_goes_out_and_pictures_come_back(tmp_path, monkeypatch):
+    key = ready(tmp_path, monkeypatch)
+    book_ = json.loads(colab.notebook(key))
+    code = ["".join(c["source"]) for c in book_["cells"] if c["cell_type"] == "code"]
+    space = {}
+    exec(code[0].replace("/content/novelreel-in", (tmp_path / "in").as_posix()), space)
+    compile(code[1].split("\n", 1)[1], "worker.py", "exec")
+    job, out = json.loads((tmp_path / "in" / "job.json").read_text(encoding="utf-8")), tmp_path / "out"
+    out.mkdir()
+    worker.draw_all(job, str(tmp_path / "in"), str(out), [lambda item, refs: Image.new("RGB", (item["width"], item["height"]), "teal")], time.time() + 60)
+    (out / job["items"][-1]["name"]).unlink()
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as z:
+        z.writestr("../../ngoài.jpg", jpeg())
+        for path in out.iterdir():
+            z.write(path, path.name)
+    with pytest.raises(ValueError, match="không phải file"):
+        colab.bring(key, b"hong")
+    assert colab.bring(key, packed.getvalue()) == (len(job["items"]) - 1, 1)
+    scenes = project.load(key)["scenes"]
+    assert sum(bool(s["picture"]) for s in scenes) == len(scenes) - 1 and not list(tmp_path.rglob("ngoài.jpg"))
+    with pytest.raises(ValueError, match="chưa tải notebook"):
+        colab.bring(key, packed.getvalue())

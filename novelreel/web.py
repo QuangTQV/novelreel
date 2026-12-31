@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import urlopen
 
-from . import book, config, images, llm, project, remote, render, settings, stop, story, tts
+from . import book, colab, config, images, llm, project, remote, render, settings, stop, story, tts
 
 log = logging.getLogger("novelreel.web")
 TOKEN = secrets.token_urlsafe(16)  # chặn trang web khác gửi lệnh hộ
@@ -104,7 +104,7 @@ def view(key: str) -> dict:
     else:
         minutes = data["minutes"] or story.default_minutes(data["mode"], parts)
     left = images.cost(data)
-    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle")}, "advice": advice(data), "waiting": bool(data.get("kaggle")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": project.MODES,
+    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab")}, "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": project.MODES,
             "estimate": {"characters": size, "parts": parts, "minutes": round(minutes, 1), "pictures": len(data["scenes"]) or round(minutes * 60 / story.seconds()), **left},
             "files": {name: int((project.folder(key) / name).stat().st_mtime) for name in RESULTS if (project.folder(key) / name).exists()}}
 
@@ -366,6 +366,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parts == ["new"]:
                 return self._json({"key": self._new(query, body)})
+            if parts[0] == "colab-result" and len(parts) == 2:
+                if STATE["running"] and STATE["key"] == parts[1]:
+                    raise Busy("Đang xử lý truyện này, hãy chờ hoặc dừng trước")
+                good, left = colab.bring(parts[1], body)
+                return self._json({"note": f"Đã nhận {good} tranh" + (f", còn thiếu {left}" if left else "")})
             if parts[0] in ("art", "picture") and len(parts) == 2:
                 if parts[0] == "art":
                     return self._json(project.add_art(parts[1], body, query.get("name", "")))
@@ -439,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 for left in (path, path.with_suffix(".json"), path.with_suffix(".part")):
                     left.unlink(missing_ok=True)
+        elif name == "colab" and key:
+            return {"notebook": colab.notebook(key)}
         elif name == "run" and key:
             only = asked.get("only")
             start(key, str(asked.get("step")), [int(n) for n in only] if only else None)

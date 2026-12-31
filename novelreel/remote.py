@@ -192,6 +192,8 @@ def collect(key: str, arrived) -> bool:
         folder.mkdir(parents=True, exist_ok=True)
         result = fetch(job, folder)
         why = "" if good and result else reason(folder)
+        for path in list(folder.glob("*.log"))[:1]:  # giữ nhật ký lần gần nhất để tìm lỗi
+            shutil.copy(path, folder.parent / "last.log")
         for name in job["names"]:
             path = folder / name
             fine = result.get(name) == "ok" and path.exists()

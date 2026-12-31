@@ -74,11 +74,24 @@ You need two things. Both are configured on the **Cài đặt** (Settings) page.
 | `agnes` | agnes-image-2.5-flash | Advertised as free; check their terms and limits |
 | `fal` | FLUX.2 klein 9B | $0.011 per megapixel, reference images included: about $0.03 to $0.05 per picture. Set `FAL_MODEL` to `blackforestlabs/flux-3/klein` for about $0.011 |
 | `gemini` | gemini-nano-banana-3 | See Google's price list |
+| `cloudflare` | FLUX.2 klein 4B on Workers AI | About 65 free pictures a day (10,000 neurons). See below |
 | `kaggle` | FLUX.2 klein 4B on Kaggle's GPUs | Free, personal and non-commercial use only. See below |
 | `local` | Your own server with an OpenAI-style image API | Free, needs a capable machine |
 | `openai` | gpt-image-2 | See OpenAI's price list. Any service with an OpenAI-style image API works by changing `OPENAI_IMAGE_URL` |
 
 One video uses one image service only, because each draws in a different style.
+
+### Free pictures from Cloudflare, the easiest choice for a weak computer
+
+1. Create an account at [dash.cloudflare.com](https://dash.cloudflare.com), open **Workers AI** and choose **REST API**.
+2. Create a Workers AI token, copy your **Account ID**, and paste both into **Cài đặt** (Settings).
+3. Choose `cloudflare` as the image source and draw as usual.
+
+The figure of 65 comes from the [price list](https://developers.cloudflare.com/workers-ai/platform/pricing/), for 1536x864 pictures with three references. When the allowance runs out, draw again the next day to continue. Cloudflare only accepts references smaller than 512x512, so small character details may suffer.
+
+### Drawing on Google Colab by hand
+
+On the project page, open **Vẽ bằng Google Colab**, download the notebook, upload it to [Colab](https://colab.research.google.com), choose a T4 GPU and press **Run all**. Then add the resulting `novelreel-colab.zip` on the project page. NovelReel does not control Colab for you because the [free tier forbids it](https://research.google.com/colaboratory/faq.html).
 
 ### Drawing on Kaggle's GPUs, even from a weak computer
 
@@ -148,6 +161,7 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Scripts based on the original text, and the check against it | Run with Claude on the same short story. Long novels: automated tests only |
 | Depth, close views, rain, snow, petals, embers | Rendered on real art and checked frame by frame |
 | Drawing on Kaggle | **Not yet run on the real Kaggle.** Tested with a simulated Kaggle tool |
+| Cloudflare, Colab notebook | Automated tests only, not yet run with a real account |
 | Google and VieNeu voices | Tested with a fake server only |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
 | Web interface | Clicked through in Edge |
@@ -176,7 +190,7 @@ uv run python -m pytest
 | [story.py](novelreel/story.py) | Character sheet, scripts and scenes |
 | [images.py](novelreel/images.py) | Reference pictures, prompts and image services |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Voice, subtitles and video |
-| [remote.py](novelreel/remote.py), [worker.py](novelreel/worker.py) | Drawing on Kaggle's GPUs |
+| [remote.py](novelreel/remote.py), [colab.py](novelreel/colab.py), [worker.py](novelreel/worker.py) | Drawing on Kaggle and Colab GPUs |
 | [depth.py](novelreel/depth.py), [effects.py](novelreel/effects.py) | Depth, rain and snow |
 | [web.py](novelreel/web.py), [static](novelreel/static) | Interface |
 

@@ -46,6 +46,13 @@ function overview() {
     !e.source && el("p", {className: "bad"}, "Chưa có nguồn vẽ tranh. ", el("a", {href: "/settings"}, "Dán khóa trong Cài đặt"), ", hoặc tự đưa ảnh vào từng cảnh."),
     el("p", {className: "row"}, go("1. Đọc truyện, xem tranh", "prepare"), done ? el("button", {onclick: ev => confirm("Bỏ kịch bản và tranh hiện tại để viết lại?") && run("again")(ev)}, "2. Viết lại kịch bản") : go("2. Viết kịch bản", "script"),
       go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go("4. Dựng video", "render"), go("Làm hết các bước", "all", true)),
+    e.left > 0 && el("details", {open: P.colab}, el("summary", {}, "Vẽ bằng Google Colab, tự bấm chạy"),
+      el("p", {className: "note"}, "Tải notebook về, mở colab.research.google.com, chọn Upload, đổi runtime sang T4 GPU rồi bấm Run all. Xong thì đưa file novelreel-colab.zip vào đây."),
+      el("p", {className: "row"}, el("button", {onclick: ev => during(ev.target, async () => {
+        const {notebook} = await post("/colab/" + P.key), link = el("a", {href: URL.createObjectURL(new Blob([notebook], {type: "application/json"})), download: "novelreel.ipynb"});
+        link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 5000); await refresh();
+      })}, "Tải notebook"), P.colab && el("label", {}, "Kết quả ", el("input", {type: "file", accept: ".zip", onchange: ev => during(null, async () => {
+        const {note} = await post("/colab-result/" + P.key, null, ev.target.files[0]); await refresh(); toast(note); })})))),
     el("details", {open: !P.read}, el("summary", {}, "Tùy chọn"), form)];
 }
 
