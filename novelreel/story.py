@@ -247,6 +247,28 @@ def look_at(person: dict, chapter: int) -> str:
     return f"{base}. At this point in the story: {now[-1]['look']}" if now else base
 
 
+RECALLING = """Bạn ghi lại chuyện đã xảy ra ở các video trước của một bộ truyện, để người viết video sau kể tiếp không sai. Tư liệu là các bản tóm tắt theo thứ tự.
+Giữ: mạch chính, bước ngoặt, ai còn sống hay đã mất, ai biết bí mật gì, quan hệ và tình trạng HIỆN TẠI của từng người, lời hứa và điều còn bỏ ngỏ, câu chuyện đang dừng ở đâu. Không thêm gì mới.
+Trả về JSON: {"summary": "tối đa 600 chữ, đoạn cuối là tình huống ngay lúc này"}"""
+
+
+def recall(key: str) -> None:
+    """Gộp chuyện của các video trước thành một bản ngắn, làm một lần."""
+    data = project.load(key)
+    pieces = data.get("earlier") or []
+    if not pieces or data.get("before"):
+        return
+    log.info("AI đang nhớ lại các video trước")
+    known, left = "", list(pieces)
+    while left:
+        group = [left.pop(0)]
+        while left and sum(map(len, group)) + len(left[0]) <= READ:
+            group.append(left.pop(0))
+        text = "\n\n".join(filter(None, [known, *group]))
+        known = text if not left and len(text) < 1500 else ask(RECALLING, f"Truyện: {data['title']}\n\n{text}", lambda d: d["summary"].strip() or _bad("thiếu summary"))["summary"].strip()
+    project.edit(key, lambda p: p.update(before=p.get("before") or known))
+
+
 def read(key: str) -> None:
     """Đọc lần lượt từng phần, tóm tắt và bổ sung hồ sơ. Phần đã đọc được lưu lại."""
     texts = texts_of(key)
@@ -257,7 +279,7 @@ def read(key: str) -> None:
         log.info("AI đang đọc truyện, phần %s/%s", n + 1, len(texts))
         known = "\n".join(f"- {p['name']} ({', '.join(p.get('aliases', []))}): {look_at(p, 10 ** 9)}" for p in data["people"])
         lines = lines_of(text)
-        before = data["summaries"].get(str(n - 1), "")
+        before = data["summaries"].get(str(n - 1), "") or project.past(data)
         reply = ask(READING, f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nHồ sơ đã có:\n{known or '(trống)'}\n\nXưng hô đã biết:\n{pairs_of(data) or '(trống)'}\n\n"
                              f"Nơi chốn đã có: {', '.join(p['name'] for p in data['places']) or '(trống)'}\n\nPhần trước: {before or '(đây là phần đầu)'}\n\n"
                              f"<truyen>\n{numbered(lines)}\n</truyen>", lambda d: d["summary"].strip() or _bad("thiếu summary"))
@@ -376,7 +398,8 @@ def bible(data: dict) -> str:
     places = "\n".join(f"- {p['name']}: {p.get('look', '')}" for p in data["places"])
     used = {s.get("original") for s in data["scenes"]}
     art = "\n".join(f"- Tranh {a['id']}: {a['about']}" for a in data["art"] if a["about"] and not a.get("made") and not a.get("text") and a["id"] not in used)
-    return f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nNhân vật:\n{people or '(không có)'}\n\nXưng hô:\n{pairs_of(data) or '(chưa rõ, chọn cho hợp tuổi tác và quan hệ)'}\n\n" \
+    past = f"\n\nChuyện ở các video trước, chỉ để hiểu cho đúng:\n{project.past(data)}" if project.past(data) else ""
+    return f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}{past}\n\nNhân vật:\n{people or '(không có)'}\n\nXưng hô:\n{pairs_of(data) or '(chưa rõ, chọn cho hợp tuổi tác và quan hệ)'}\n\n" \
            f"Nơi chốn:\n{places or '(không có)'}\n\nTranh gốc có sẵn:\n{art or '(không có)'}"
 
 
@@ -615,6 +638,8 @@ def write(key: str) -> None:
         spoken = " ".join(s["voice"] for s in data["scenes"])[-900:]
         where = "" if count == 1 else f"Đây là đoạn {n + 1}/{count} của video. " + ("Mở đầu thật cuốn. " if not n else "Viết tiếp liền mạch, không giới thiệu lại. ") + \
             ("Kết bài bằng nhận định chung và một câu hỏi cho người xem." if n == count - 1 else "Chưa kết bài.")
+        if project.past(data) and not n:
+            where = f"Đây là video thứ {data.get('part', 2)} của loạt, kể tiếp video trước. Câu đầu vẫn vào thẳng điều gây tò mò của phần này, rồi nhắc chuyện trước trong một hai câu; đừng kể lại dài, đừng giới thiệu nhân vật cũ như người mới. " + where
         telling, form = (comic.TELLING, comic.SCRIPT) if manga else (WRITING, SCRIPT)
         reply = ask(telling[data["mode"]] + "\n" + form.format(language=data["language"]) + extra,
                     f"{bible(data)}\n\nMạch toàn truyện:\n{story_line}\n\nSự kiện chính của đoạn này:\n{events or '(tự chọn)'}\n\n{where}\nLời bình ngay trước: {spoken or '(chưa có)'}\n\n"
@@ -701,6 +726,7 @@ def missed(data: dict) -> list[str]:
 
 def prepare(key: str) -> None:
     """Đọc truyện và xem tranh."""
+    recall(key)
     if project.load(key).get("manga"):
         comic.prepare(key)
         read(key)

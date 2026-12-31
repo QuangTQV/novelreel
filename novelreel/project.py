@@ -1,6 +1,8 @@
 """Một dự án video = một thư mục trong data/projects: project.json, truyện, tranh gốc, tranh vẽ, giọng đọc, video."""
 
+import copy
 import json
+import os
 import re
 import secrets
 import shutil
@@ -63,7 +65,7 @@ def every() -> list[dict]:
         try:
             with LOCK:
                 data = json.loads(path.read_text(encoding="utf-8"))
-            out.append({"key": path.parent.name, **{k: data.get(k) for k in ("title", "mode", "created")},
+            out.append({"key": path.parent.name, **{k: data.get(k) for k in ("title", "mode", "created", "part", "scripted")},
                         "scenes": len(data.get("scenes", [])), "video": (path.parent / "video.mp4").exists()})
         except (OSError, ValueError):
             continue
@@ -83,11 +85,12 @@ def default_last(chapters: list[dict], first: int, mode: str) -> int:
 
 
 def create(source: Path, title: str = "", mode: str = "quick", shape: str = "wide", language: str = "tiếng Việt", translate: bool = False,
-           minutes: float = 0, first: int = 1, last: int = 0, notes: str = "", voice: str = "", spoil: str = "all", opinion: str = "", rights: str = "", manga: bool = False, direction: str = "rtl") -> str:
+           minutes: float = 0, first: int = 1, last: int = 0, notes: str = "", voice: str = "", spoil: str = "all", opinion: str = "", rights: str = "", manga: bool = False, direction: str = "rtl", after: str = "") -> str:
     if mode not in MODES or shape not in SIZES:
         raise ValueError("Chế độ hoặc khổ video không đúng")
     from . import comic
 
+    earlier = finished(after) if after else None
     manga = manga or comic.is_comic(source)
     key = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
     base = home() / key
@@ -111,9 +114,72 @@ def create(source: Path, title: str = "", mode: str = "quick", shape: str = "wid
                  "created": time.time(), "chapters": [c["title"] for c in chapters], "art": [], "people": [], "places": [], "style": "",
                  "summaries": {}, "events": [], "scenes": [],
                  **({"manga": True, "direction": direction if direction in ("rtl", "ltr", "down") else "rtl", "panels": []} if manga else {})})
+    if earlier:
+        edit(key, lambda p: inherit(p, after, earlier, False, key))
     for picture in art:
         add_art(key, picture)
     return key
+
+
+def finished(key: str) -> dict:
+    data = load(key)
+    if not data.get("scripted"):
+        raise ValueError(f"Video trước ({data['title']}) chưa viết xong kịch bản, nên chưa có gì để kể tiếp")
+    return data
+
+
+def inherit(p: dict, key: str, old: dict, same_book: bool, new: str) -> None:
+    """Đưa những gì video trước đã biết sang video sau: nhân vật, xưng hô, nơi chốn, tranh mẫu, nét vẽ, giọng và mạch chuyện."""
+    keep = copy.deepcopy({k: old[k] for k in ("people", "places", "pairs", "art", "style", "says") if old.get(k)})
+    if not same_book:  # sách khác đánh số chương lại từ đầu: chỉ giữ tình trạng mới nhất, coi như có từ trước chương 1
+        for person in keep.get("people", []):
+            person["states"] = [{**s, "from": 0} for s in person.get("states", [])[-1:]]
+        latest = {(k["from"], k["to"]): {**k, "since": 0} for k in sorted(keep.get("pairs", []), key=lambda k: k["since"])}
+        keep["pairs"] = list(latest.values())
+    p.update(keep, voice=p["voice"] or old["voice"], part=old.get("part", 1) + 1, after={"key": key, "last": old["last"] if same_book else 0},
+             earlier=[t for t in (old.get("before", ""), *(old["summaries"][str(n)] for n in range(len(old["summaries"])))) if t])
+    for art in p["art"]:
+        shutil.copyfile(home() / key / "art" / art["file"], home() / new / "art" / art["file"])
+
+
+def follow(key: str) -> str:
+    """Dự án cho các chương kế tiếp trong cùng file truyện, không phải đưa file vào lại."""
+    old = finished(key)
+    book_ = json.loads((folder(key) / "book.json").read_text(encoding="utf-8"))
+    first = old["last"] + 1
+    if first > len(book_):
+        raise ValueError("Đã hết chương trong file này. Có file mới thì tạo dự án ở trang chủ và chọn “Tiếp theo của”")
+    new = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+    base = home() / new
+    try:
+        for name in ("art", "pictures", "voice", *(["pages"] if old.get("manga") else [])):
+            (base / name).mkdir(parents=True)
+        shutil.copyfile(folder(key) / "book.json", base / "book.json")
+        for page in (page for c in book_ for page in c.get("pages", [])):
+            try:
+                os.link(folder(key) / "pages" / page, base / "pages" / page)  # không tốn thêm chỗ
+            except OSError:
+                shutil.copyfile(folder(key) / "pages" / page, base / "pages" / page)
+        last = min(len(book_), old["last"] + old["last"] - old["first"] + 1)
+        data = {k: copy.deepcopy(old[k]) for k in ("title", "mode", "shape", "language", "translate", "minutes", "notes", "voice", "spoil", "rights", "chapters", "manga", "direction", "limit") if k in old}
+        data.update(first=first, last=last, opinion="", created=time.time(), art=[], people=[], places=[], style="", summaries={}, events=[], scenes=[], **({"panels": []} if old.get("manga") else {}))
+        inherit(data, key, old, True, new)
+        _write(new, data)
+    except BaseException:
+        shutil.rmtree(base, ignore_errors=True)
+        raise
+    return new
+
+
+def past(data: dict) -> str:
+    """Chuyện ở các video trước. Chọn lại chương sớm hơn chỗ đã kể thì không dùng, để khỏi lộ trước."""
+    last = (data.get("after") or {}).get("last", 0)
+    return data.get("before", "") if data["first"] > last else ""
+
+
+def named(data: dict) -> str:
+    part = data.get("part", 1)
+    return data["title"] + (f" - Phần {part}" if part > 1 and "vi" in data["language"].lower() else f" - Part {part}" if part > 1 else "")
 
 
 def add_art(key: str, data: bytes, name: str = "") -> dict:

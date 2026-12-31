@@ -182,6 +182,16 @@ python -m novelreel resume <project>                                            
 - Raise `SECONDS_PER_PICTURE` for fewer pictures, or lower `REFERENCES` for cheaper ones on `fal`.
 - Full mode starts with one chapter and reviews stop at about one volume, unless you choose more.
 
+**Several videos about one story**
+- When a video's script is done, press **Làm video tiếp theo** (make the next video) to continue with the following chapters. It starts from the previous video's characters, forms of address, places, character art, drawing style and voice, plus a short record of the story so far, which you can read and edit.
+- If the next volume is a separate file, choose the earlier video under **Tiếp theo của** (continues) when you create the project.
+- Correct names and forms of address in one video before starting the next: later edits are not copied over.
+
+```bash
+python -m novelreel next PROJECT_KEY --to 20
+python -m novelreel make volume2.epub --after PROJECT_KEY
+```
+
 Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description.txt` with chapter timestamps.
 
 ## Tested so far
@@ -200,6 +210,7 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Google voices | Tested with a fake server only |
 | Manga | Run with Claude on two episodes of the open webcomic Pepper&Carrot (16 pages, 64 panels, left to right): panels, speakers and credit pages were read correctly, and an in-depth review of just under 4 minutes took 11 minutes, more than half of it waiting for the free voice and rendering. Then on 26 black-and-white, right-to-left pages of *Give My Regards to Black Jack* by SHUHO SATO: 131 panels read with none missed, and a review of just under 4 minutes took under 10 minutes |
 | Finding panels | On 40 pages of that manga, the panels and their order were right on all 40, checked by eye; the earlier version managed 10. Slanted gutters, small inset panels and staggered columns can still go wrong |
+| Continuing a story in a second video | Script written with Claude for the next 14 pages of that manga: names, forms of address and earlier events carried over. Without the first video, the hero had no name and addressed people differently. Novels, and three or more videos in a row: automated tests only |
 | Webtoons, two-page spreads, PDF comics | Automated tests, and one long strip put together from manga panels. Not yet run on a real webtoon |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
 | Web interface | Clicked through in Edge |

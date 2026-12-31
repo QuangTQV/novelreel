@@ -33,6 +33,11 @@ def main() -> int:
     make.add_argument("--manga", action="store_true", help="truyện tranh trong file PDF, EPUB; CBZ, ZIP và thư mục ảnh thì tự nhận")
     make.add_argument("--direction", choices=("rtl", "ltr", "down"), default="rtl", help="chiều đọc truyện tranh: manga rtl, comic ltr, webtoon down")
     make.add_argument("--no-draw", action="store_true", help="không vẽ, chỉ dùng tranh gốc")
+    make.add_argument("--after", default="", metavar="KEY", help="kể tiếp một dự án đã làm: giữ nhân vật, xưng hô, tranh mẫu, mạch chuyện")
+    more = commands.add_parser("next", help="làm video cho các chương kế tiếp của một dự án")
+    more.add_argument("key")
+    more.add_argument("--to", dest="last", type=int, default=0, help="đến chương")
+    more.add_argument("--no-draw", action="store_true")
     again = commands.add_parser("resume", help="làm tiếp một dự án dở")
     again.add_argument("key")
     again.add_argument("--no-draw", action="store_true")
@@ -56,10 +61,17 @@ def main() -> int:
     try:
         if args.command == "make":
             key = project.create(args.book, args.title, args.mode, "tall" if args.vertical else "wide", args.language, args.translate, args.minutes, args.first,
-                                 args.last, args.notes, args.voice, manga=args.manga, direction=args.direction)
+                                 args.last, args.notes, args.voice, manga=args.manga, direction=args.direction, after=args.after)
             for path in sorted(args.art.iterdir()) if args.art else []:
                 if path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     project.add_art(key, path.read_bytes(), path.name)
+            print(f"Dự án: {key}")
+        elif args.command == "next":
+            key = project.follow(args.key)
+            if args.last:
+                from . import web as site
+
+                site.save(key, {"last": args.last})
             print(f"Dự án: {key}")
         else:
             key = args.key

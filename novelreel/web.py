@@ -112,7 +112,7 @@ def view(key: str) -> dict:
     else:
         minutes = data["minutes"] or story.default_minutes(data["mode"], parts)
     left = images.cost(data)
-    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab")}, "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": story.comic.MODES if data.get("manga") else project.MODES,
+    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab", "earlier")}, "more": bool(data.get("scripted")) and data["last"] < len(data["chapters"]), "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": story.comic.MODES if data.get("manga") else project.MODES,
             "pages": sum(len(c.get("pages", [])) for c in chapters),
             "estimate": {"characters": size, "parts": parts, "minutes": round(minutes, 1), "pictures": len(data["scenes"]) or round(minutes * 60 / story.seconds()), **left},
             "files": {name: int((project.folder(key) / name).stat().st_mtime) for name in RESULTS if (project.folder(key) / name).exists()}}
@@ -137,6 +137,10 @@ def advice(data: dict) -> list[str]:
         out.append("Bạn chưa xác nhận có quyền dùng truyện này. Đăng công khai cần được tác giả cho phép; tranh gốc cũng có bản quyền riêng.")
     if data.get("manga") and data.get("rights") not in ("own", "free"):
         out.append("Video chiếu nhiều khung truyện dễ bị chủ sở hữu khiếu nại bản quyền, kể cả khi là review. Chỉ dùng số khung cần thiết, và ghi tên tác giả, nhà xuất bản trong mô tả.")
+    if data["first"] > 1 and not project.past(data) and not data.get("earlier"):
+        out.append(f"Video bắt đầu từ chương {data['first']} mà AI chưa biết chuyện trước đó. Nếu đã làm video cho các chương trước thì bấm Làm video tiếp theo ở dự án đó, hoặc tự ghi vào ô Chuyện trước đó trong Tùy chọn.")
+    elif (data.get("after") or {}).get("last") and data["first"] > data["after"]["last"] + 1:
+        out.append(f"Video trước dừng ở chương {data['after']['last']}, video này bắt đầu từ chương {data['first']}. Các chương ở giữa AI chưa đọc, hãy ghi thêm vào ô Chuyện trước đó.")
     unread = [p["id"] for p in data.get("panels", []) if p.get("unread")]
     if unread:
         out.append(f"AI không đọc được {len(unread)} khung nên không có trong video: {', '.join(map(str, unread[:20]))}{'…' if len(unread) > 20 else ''}. Nếu là khung quan trọng, hãy thêm số khung và sửa lời ở cảnh gần nó.")
@@ -199,6 +203,8 @@ def save(key: str, asked: dict) -> None:
         for field, allowed in (("spoil", story.SPOIL), ("rights", project.RIGHTS)):
             if asked.get(field) in allowed:
                 p[field] = asked[field]
+        if "before" in asked:
+            p["before"] = str(asked["before"]).strip()[:8000]
         if "notes" in asked:
             p["notes"] = str(asked["notes"]).strip()[:4000]
         if "minutes" in asked:
@@ -284,7 +290,7 @@ def page(title: str, body: str, script: str = "", **data) -> bytes:
 
 
 def home() -> bytes:
-    rows = "".join(f'<a class="card" href="/p/{p["key"]}"><b>{escape(p["title"] or "")}</b><span>{escape(project.MODES.get(p["mode"], ""))}, {p["scenes"]} cảnh'
+    rows = "".join(f'<a class="card" href="/p/{p["key"]}"><b>{escape(p["title"] or "")}{f" - Phần {p['part']}" if p.get("part") else ""}</b><span>{escape(project.MODES.get(p["mode"], ""))}, {p["scenes"]} cảnh'
                    f'{", đã có video" if p["video"] else ""}</span></a>' for p in project.every())
     modes = "".join(f'<option value="{k}"{" selected" if k == "quick" else ""}>{escape(v)}</option>' for k, v in project.MODES.items())
     return page("NovelReel", f"""<h1>Biến truyện thành video</h1>
@@ -293,6 +299,7 @@ def home() -> bytes:
 <label>Loại truyện <select name="kind"><option value="novel">Tiểu thuyết, AI vẽ tranh</option><option value="manga">Truyện tranh, dùng khung có sẵn</option></select></label>
 <label data-for="manga">Chiều đọc <select name="direction"><option value="rtl">Phải sang trái (manga Nhật)</option><option value="ltr">Trái sang phải (comic, manhua)</option><option value="down">Trên xuống (webtoon)</option></select></label>
 <label class="wide" data-for="novel">Tranh gốc (không bắt buộc) <input type="file" name="art" accept="image/*" multiple><small>Đặt tên file theo tên nhân vật thì khớp chính xác nhất, ví dụ <i>Lan Anh.jpg</i></small></label>
+<label class="wide">Tiếp theo của <select name="after"><option value="">Truyện mới</option>{"".join(f'<option value="{p["key"]}">{escape(p["title"] or "")}{" - Phần " + str(p["part"]) if p.get("part") else ""}</option>' for p in project.every() if p["scripted"])}</select><small>Chọn khi file này kể tiếp một video đã làm: giữ nhân vật, xưng hô, tranh mẫu, nét vẽ và mạch chuyện</small></label>
 <label>Tên truyện <input name="title" placeholder="lấy từ file"></label>
 <label>Chế độ <select name="mode">{modes}</select></label>
 <label>Khổ video <select name="shape"><option value="wide">Ngang 16:9</option><option value="tall">Dọc 9:16</option></select></label>
@@ -457,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return project.create(path, query.get("title") or Path(query["name"]).stem * (suffix != ".epub"), query.get("mode", "quick"), query.get("shape", "wide"),
                                   query.get("language", ""), query.get("translate") == "1", float(query.get("minutes") or 0), int(query.get("first") or 1),
-                                  int(query.get("last") or 0), query.get("notes", ""), spoil=query.get("spoil", "all"), opinion=query.get("opinion", ""), rights=query.get("rights", ""), manga=comics, direction=query.get("direction", "rtl"))
+                                  int(query.get("last") or 0), query.get("notes", ""), spoil=query.get("spoil", "all"), opinion=query.get("opinion", ""), rights=query.get("rights", ""), manga=comics, direction=query.get("direction", "rtl"), after=query.get("after", ""))
         finally:
             path.unlink(missing_ok=True)
 
@@ -497,6 +504,8 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 for left in (path, path.with_suffix(".json"), path.with_suffix(".part")):
                     left.unlink(missing_ok=True)
+        elif name == "follow" and key:
+            return {"key": project.follow(key)}
         elif name == "colab" and key:
             return {"notebook": colab.notebook(key)}
         elif name == "run" and key:

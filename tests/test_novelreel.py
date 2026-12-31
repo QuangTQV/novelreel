@@ -56,7 +56,7 @@ def fake_ai(monkeypatch, **answers):
     asked = []
 
     def complete(system, user, pictures=()):
-        kind = next(k for k, mark in (("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
+        kind = next(k for k, mark in (("recalling", "các video trước của một bộ truyện"), ("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
                                       ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
         asked.append((kind, system, user, list(pictures)))
         reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
@@ -1298,7 +1298,7 @@ def test_panel_limit_counts_each_chapter(tmp_path):
 
 def test_commentary_share_is_reported():
     scenes = [{"voice": "a" * 90, "kind": "tell"}, {"voice": "b" * 10, "kind": "comment"}]
-    data = {"mode": "deep", "opinion": "hay", "rights": "own", "scenes": scenes}
+    data = {"mode": "deep", "first": 1, "opinion": "hay", "rights": "own", "scenes": scenes}
     assert web.commentary(data) == 10 and any("10%" in a for a in web.advice(data))
     assert web.commentary({**data, "mode": "full"}) is None and web.commentary({**data, "scenes": [{"voice": "x"}]}) is None
 
@@ -1319,3 +1319,86 @@ def test_checker_sees_the_character_reference(tmp_path, monkeypatch):
     assert images.draw(key) == 0
     look = next(a for a in asked if a[0] == "inspecting")
     assert "là ảnh mẫu của Lan" in look[2] and len(look[3]) == len(project.load(key)["scenes"]) + 1
+
+
+LONG_STORY = "\n".join(f"Chương {n}: Đoạn {n}\n" + "Lan và Minh đi tiếp qua cánh đồng. " * 12 for n in range(1, 7))
+
+
+def reviewed(user):
+    goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
+    return {"scenes": [{"voice": " ".join(["lời"] * goal), "from": 1, "to": 1, "image": "Lan walks", "people": ["Lan"], "place": ""}]}
+
+
+def first_part(tmp_path, monkeypatch, summary="Lan tìm thấy ngôi đền.", **more):
+    asked = fake_ai(monkeypatch, reading={**READ, "summary": summary, "pairs": [{"from": "Lan", "to": "Minh", "self": "tớ", "call": "cậu"}]}, writing=reviewed, checking={"problems": []},
+                    recalling={"summary": "Minh đã mất. Lan giữ chìa khóa."}, seeing={"pictures": [{"n": 1, "who": ["Lan"], "about": "Lan", "solo": True}], "style": "ink"})
+    key = project.create(novel(tmp_path, LONG_STORY), mode="quick", first=1, last=2, voice="vi-VN-NamMinhNeural", **more)
+    project.add_art(key, jpeg(), "Lan.jpg")
+    story.script(key)
+    return key, asked
+
+
+def test_next_video_remembers_the_previous_one(tmp_path, monkeypatch):
+    key, asked = first_part(tmp_path, monkeypatch, summary="Lan tìm thấy ngôi đền. " * 100)
+    project.edit(key, lambda p: p["people"][0].update(look="girl, red hair", states=[{"from": 2, "look": "bandaged arm"}]))
+    new = project.follow(key)
+    data = project.load(new)
+    assert (data["first"], data["last"], data["part"], data["voice"], data["style"]) == (3, 4, 2, "vi-VN-NamMinhNeural", "ink")
+    assert data["people"][0]["look"] == "girl, red hair" and data["people"][0]["art"] and data["pairs"][0]["since"] == project.load(key)["pairs"][0]["since"]
+    assert (project.folder(new) / "art" / data["art"][0]["file"]).exists() and data["scenes"] == [] and data["summaries"] == {}
+    asked.clear()
+    story.script(new)
+    kinds = [a[0] for a in asked]
+    assert kinds.count("recalling") == 1 and "seeing" not in kinds  # tranh đã xem thì không xem lại
+    for kind in ("reading", "writing", "checking"):
+        assert "Minh đã mất" in next(a[2] for a in asked if a[0] == kind)
+    text = next(a[2] for a in asked if a[0] == "writing")
+    assert "video thứ 2" in text and "xưng tớ, gọi cậu" in text and "bandaged arm" in text
+    assert "Đoạn 3" in text or "cánh đồng" in text
+    assert project.named(project.load(new)) == "Truyện thử - Phần 2"
+    third = project.follow(new)
+    assert project.load(third)["earlier"][0] == "Minh đã mất. Lan giữ chìa khóa." and project.load(third)["part"] == 3 and project.load(third)["last"] == 6
+    project.edit(third, lambda p: p.update(scripted=True))
+    with pytest.raises(ValueError, match="hết chương"):
+        project.follow(third)
+    project.remove(key)
+    assert project.load(new)["people"]  # xóa video cũ không ảnh hưởng
+
+
+def test_earlier_events_are_not_used_for_chapters_already_told(tmp_path, monkeypatch):
+    key, _ = first_part(tmp_path, monkeypatch)
+    new = project.follow(key)
+    story.recall(new)
+    assert "ngôi đền" in project.past(project.load(new))  # ngắn thì dùng thẳng, không hỏi AI
+    web.save(new, {"first": 2, "last": 3})
+    assert project.past(project.load(new)) == ""
+    web.save(new, {"first": 4, "last": 5})
+    assert project.past(project.load(new)) and any("Các chương ở giữa" in a for a in web.advice(project.load(new)))
+    alone = project.create(novel(tmp_path, LONG_STORY), mode="quick", first=3, last=3)
+    assert any("chưa biết chuyện trước đó" in a for a in web.advice(project.load(alone)))
+    web.save(alone, {"before": "Lan lạc đường."})
+    assert "Lan lạc đường." in story.bible(project.load(alone)) and not any("chưa biết" in a for a in web.advice(project.load(alone)))
+
+
+def test_new_file_can_continue_an_older_story(tmp_path, monkeypatch, site):
+    key, _ = first_part(tmp_path, monkeypatch)
+    project.edit(key, lambda p: (p["people"][0].update(states=[{"from": 1, "look": "old cloak"}, {"from": 2, "look": "bandaged arm"}]),
+                                 p["pairs"].append({"from": "Lan", "to": "Minh", "self": "em", "call": "anh", "since": 2})))
+    code, body = site(f"/new?name=tap2.txt&mode=quick&last=1&after={key}", LONG_STORY.encode())
+    data = project.load(json.loads(body)["key"])
+    assert code == 200 and data["people"][0]["states"] == [{"from": 0, "look": "bandaged arm"}] and data["people"][0]["art"]
+    assert [(k["self"], k["since"]) for k in data["pairs"]] == [("em", 0)] and "bandaged" in story.look_at(data["people"][0], 1)
+    assert key in site("/")[1].decode() and site(f"/follow/{key}", {})[0] == 200
+    bare = project.create(novel(tmp_path), mode="quick")
+    assert site(f"/follow/{bare}", {})[0] == 400
+
+
+def test_next_manga_video_reuses_the_pages(tmp_path, monkeypatch):
+    fake_ai(monkeypatch, panels=seen, telling=told, reading={"summary": "Lan đi.", "people": [], "places": []}, checking={"problems": []})
+    key = manga(tmp_path, mode="deep", last=1)
+    story.script(key)
+    new = project.follow(key)
+    story.script(new)
+    data = project.load(new)
+    assert (data["first"], data["last"], data["manga"], data["direction"]) == (2, 2, True, "rtl") and {p["chapter"] for p in data["panels"]} == {2}
+    assert "Lan đi." in project.past(data) and data["scenes"]

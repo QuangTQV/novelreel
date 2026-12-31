@@ -176,6 +176,16 @@ python -m novelreel resume <mã dự án>                                       
 - Tăng `SECONDS_PER_PICTURE` để ít tranh hơn, giảm `REFERENCES` để tranh trên `fal` rẻ hơn.
 - Chế độ đầy đủ mặc định làm một chương, review mặc định dừng ở khoảng một tập, trừ khi bạn chọn thêm.
 
+**Nhiều video cho một bộ truyện**
+- Viết xong kịch bản một video, bấm **Làm video tiếp theo** để làm các chương kế. Video mới có sẵn nhân vật, xưng hô, nơi chốn, tranh mẫu, nét vẽ và giọng của video trước, kèm bản ghi ngắn chuyện đã xảy ra mà bạn xem và sửa được.
+- Tập sau nằm ở file khác thì chọn video trước ở ô **Tiếp theo của** khi tạo dự án.
+- Hãy sửa tên và xưng hô cho đúng trước khi làm video tiếp theo: sửa sau đó thì video đã tạo không đổi theo.
+
+```bash
+python -m novelreel next MÃ_DỰ_ÁN --to 20
+python -m novelreel make tap2.epub --after MÃ_DỰ_ÁN
+```
+
 Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description.txt` có mốc từng chương.
 
 ## Mức độ đã kiểm thử
@@ -194,6 +204,7 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
 | Truyện tranh | Chạy thật bằng Claude với hai tập webcomic mở Pepper&Carrot (16 trang, 64 khung, đọc trái sang phải): nhận đúng khung, người nói và trang ghi công; video review kĩ gần 4 phút làm hết 11 phút, quá nửa là chờ giọng miễn phí và dựng hình. Sau đó với 26 trang đen trắng, đọc phải sang trái của *Give My Regards to Black Jack* (SHUHO SATO): đọc đủ 131 khung, video review gần 4 phút làm hết chưa tới 10 phút |
 | Tách khung | 40 trang của bộ đó: đúng khung và đúng thứ tự cả 40 trang, kiểm tra bằng mắt; bản cũ chỉ đúng 10. Rãnh nghiêng, khung nhỏ lồng trong khung lớn và cột so le vẫn có thể sai |
+| Kể tiếp ở video thứ hai | Viết kịch bản thật bằng Claude cho 14 trang tiếp theo của bộ đó: giữ đúng tên, xưng hô và chuyện cũ. Không có video đầu thì nhân vật chính không có tên và xưng hô khác đi. Tiểu thuyết, và loạt từ ba video: mới qua test tự động |
 | Webtoon, trang đôi, PDF truyện tranh | Test tự động, và một dải dài ghép từ khung manga. Chưa thử với webtoon thật |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
 | Giao diện web | Đã bấm thử trong Edge |

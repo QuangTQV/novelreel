@@ -27,6 +27,7 @@ function overview() {
     P.manga && f("limit", "Số khung tối đa mỗi chương (0 = không giới hạn)", el("input", {type: "number", min: 0, max: 500, value: P.limit || 0, title: "Có tác dụng khi viết kịch bản"})),
     f("rights", "Quyền dùng truyện", el("select", {}, [["", "Chưa chọn"], ...Object.entries(P.rightsNames)].map(([k, v]) => el("option", {value: k, selected: k === (P.rights || "")}, v)))),
     P.mode !== "full" && el("label", {className: "wide"}, "Nhận xét của bạn, AI sẽ đưa vào video", Object.assign(el("textarea", {rows: 2, value: P.opinion || ""}), {name: "opinion"})),
+    (P.first > 1 || P.after) && el("label", {className: "wide"}, "Chuyện trước đó" + (P.after && !P.before ? " (AI sẽ tự ghi khi đọc truyện)" : ""), Object.assign(el("textarea", {rows: 4, value: P.before || ""}), {name: "before"})),
     el("label", {className: "wide"}, "Ghi chú cho AI", Object.assign(el("textarea", {rows: 2, value: P.notes}), {name: "notes"})),
     el("datalist", {id: "voices"}, (voices?.voices || []).map(v => el("option", {value: v.name}, v.gender === "Male" ? "nam" : "nữ"))),
     el("button", {onclick: ev => during(ev.target, async () => {
@@ -38,7 +39,8 @@ function overview() {
     })}, "Lưu"));
   const money = e.usd === null ? "" : e.usd ? `, khoảng ${e.usd} USD` : ", miễn phí";
   const done = P.scenes.length;
-  return [el("h1", {}, P.title),
+  return [el("h1", {}, P.title + (P.part ? ` - Phần ${P.part}` : "")),
+    P.after && el("p", {className: "soft"}, "Kể tiếp ", el("a", {href: "/p/" + P.after.key}, "video trước"), ". Nhân vật, xưng hô và tranh mẫu được mang sang."),
     P.manga ? el("p", {className: "soft"}, `${P.pages} trang, ${P.panels.length ? P.panels.length + " khung" : "chưa tách khung"}. ` + (e.minutes ? `Video khoảng ${e.minutes} phút.` : "")) :
     el("p", {className: "soft"}, `${e.characters.toLocaleString("vi")} ký tự, AI đọc ${e.parts} lượt (đã đọc ${P.read}). Video khoảng ${e.minutes} phút, ${e.pictures} tranh.` +
       (done ? ` Còn phải vẽ ${e.left} tranh${e.left ? money : ""}.` : "") + (e.source ? ` Nguồn vẽ: ${e.source}.` : "")),
@@ -47,7 +49,8 @@ function overview() {
     P.advice.length > 0 && el("details", {className: "warn"}, el("summary", {}, "Trước khi đăng"), el("ul", {}, P.advice.map(m => el("li", {}, m)))),
     !P.manga && !e.source && el("p", {className: "bad"}, "Chưa có nguồn vẽ tranh. ", el("a", {href: "/settings"}, "Dán khóa trong Cài đặt"), ", hoặc tự đưa ảnh vào từng cảnh."),
     el("p", {className: "row"}, go(P.manga ? "1. Tách khung, đọc truyện" : "1. Đọc truyện, xem tranh", "prepare"), done ? el("button", {onclick: ev => confirm("Bỏ kịch bản và tranh hiện tại để viết lại?") && run("again")(ev)}, "2. Viết lại kịch bản") : go("2. Viết kịch bản", "script"),
-      !P.manga && done > 0 && e.left > 0 && e.source && go("3a. Vẽ mẫu nhân vật để duyệt", "cast"), !P.manga && go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go(P.manga ? "3. Dựng video" : "4. Dựng video", "render"), go("Làm hết các bước", "all", true)),
+      !P.manga && done > 0 && e.left > 0 && e.source && go("3a. Vẽ mẫu nhân vật để duyệt", "cast"), !P.manga && go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go(P.manga ? "3. Dựng video" : "4. Dựng video", "render"), go("Làm hết các bước", "all", true),
+      P.more && el("button", {title: "Giữ nhân vật, xưng hô, tranh mẫu và mạch chuyện", onclick: ev => during(ev.target, async () => { location = "/p/" + (await post("/follow/" + P.key)).key; })}, `Làm video tiếp theo (từ chương ${P.last + 1})`)),
     e.left > 0 && el("details", {open: P.colab}, el("summary", {}, "Vẽ bằng Google Colab, tự bấm chạy"),
       el("p", {className: "note"}, "Tải notebook về, mở colab.research.google.com, chọn Upload, đổi runtime sang T4 GPU rồi bấm Run all. Xong thì đưa file novelreel-colab.zip vào đây."),
       el("p", {className: "row"}, el("button", {onclick: ev => during(ev.target, async () => {

@@ -482,7 +482,7 @@ def read(key: str) -> None:
             way = {"rtl": "manga đọc từ phải sang trái", "ltr": "đọc từ trái sang phải", "down": "webtoon đọc từ trên xuống"}[data["direction"]]
             system = SEEING.format(direction=way, language=data["language"], pairs=PAIRS, address=ADDRESS)
             context = f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nNhân vật đã biết:\n{known or '(chưa có)'}\n\nXưng hô đã biết:\n{spoken or '(chưa có)'}\n\n" \
-                      f"Mấy khung ngay trước:\n" + ("\n".join(line_of(p) for p in before) or "(đây là phần đầu)") + "\n\nCác khung cần đọc: "
+                      f"Mấy khung ngay trước:\n" + ("\n".join(line_of(p) for p in before) or (f"(video trước) {project.past(now)}" if project.past(now) else "(đây là phần đầu)")) + "\n\nCác khung cần đọc: "
             reply = ask(system, context + ", ".join(map(str, wanted)), check, pictures)
             found = {int(p["n"]): p for p in reply["panels"]}
             for _ in range(2):  # AI sót khung nào thì hỏi lại đúng khung đó

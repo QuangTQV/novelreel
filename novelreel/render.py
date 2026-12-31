@@ -431,7 +431,7 @@ def about(key: str, data: dict, plan: list[dict]) -> str:
             marks.append((start, titles.get(chapter, "")))
             last = chapter
     marks = [f"{_clock(start, '.')[:8]} {title}" for start, title in marks]
-    return "\n".join([data["title"], "", f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. Hình ảnh thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
+    return "\n".join([project.named(data), "", f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. Hình ảnh thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
 
 
 def thumbnail(data: dict, picture: Path, out: Path) -> None:
@@ -451,7 +451,7 @@ def thumbnail(data: dict, picture: Path, out: Path) -> None:
         draw, letter = ImageDraw.Draw(image), size[0] // 13
         while True:
             face, lines = ImageFont.truetype(path, letter), [""]
-            for word in data["title"].split():
+            for word in project.named(data).split():
                 longer = f"{lines[-1]} {word}".strip()
                 if draw.textlength(longer, font=face) <= size[0] * 0.9:
                     lines[-1] = longer
