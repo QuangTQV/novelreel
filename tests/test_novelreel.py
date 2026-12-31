@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from novelreel import book, colab, comic, config, depth, effects, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu, web, worker
+from novelreel import book, colab, comic, config, depth, effects, film, hearing, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu, web, worker
 
 TEXT = """Chương 1: Cơn mưa
 Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
@@ -34,6 +34,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ENV", tmp_path / ".env")
     monkeypatch.setenv("PANEL_MODEL", "0")
     monkeypatch.setattr(images, "WAIT", 0)
+    images.SPENT.clear()
     monkeypatch.setattr(depth, "near", lambda path: None)
     monkeypatch.setattr(llm, "complete", lambda *a: pytest.fail("không được gọi AI thật"))
     web.STATE.update(running=False, key="", message="", error="", done="")
@@ -56,10 +57,10 @@ def fake_ai(monkeypatch, **answers):
     asked = []
 
     def complete(system, user, pictures=()):
-        kind = next(k for k, mark in (("picking", "video dọc dưới một phút"), ("recalling", "các video trước của một bộ truyện"), ("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
+        kind = next(k for k, mark in (("hooks", "đối chiếu câu mở đầu"), ("finding", "Tìm tranh gốc có thể có mặt"), ("picking", "video dọc dưới một phút"), ("recalling", "các video trước của một bộ truyện"), ("shots", "xem phim để chuẩn bị"), ("filming", "Người xem đang nhìn thấy phim"), ("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
                                       ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
         asked.append((kind, system, user, list(pictures)))
-        reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
+        reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "hooks": {"wrong": []}, "finding": {"found": {}}, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
         return json.dumps(reply(user) if callable(reply) else reply, ensure_ascii=False)
 
     monkeypatch.setattr(llm, "complete", complete)
@@ -1478,6 +1479,84 @@ def test_a_long_video_gives_vertical_shorts(tmp_path, monkeypatch, comics, site)
     assert site(f"/result/{key}/short-1.mp4")[0] == 200
 
 
+def test_a_misleading_hook_is_corrected(monkeypatch):
+    fake_ai(monkeypatch, hooks={"wrong": [{"n": 2, "why": "là tai nạn", "hook": "Căn nhà rơi trúng một phù thủy.", "title": ""}, {"n": 9, "hook": "xxxxxxxx"}, "rác"]})
+    chosen = [{"scenes": [1], "hook": "Lan lạc đường.", "title": "Lạc"}, {"scenes": [2], "hook": "Cô bé sắp giết một phù thủy.", "title": "Phù thủy"}]
+    fixed = shorts.honest({"language": "tiếng Việt"}, chosen, "[1] a")
+    assert [s["hook"] for s in fixed] == ["Lan lạc đường.", "Căn nhà rơi trúng một phù thủy."] and fixed[1]["title"] == "Phù thủy"
+    monkeypatch.setattr(llm, "complete", lambda *a: None)
+    assert shorts.honest({"language": "tiếng Việt"}, chosen, "") == chosen
+
+
+def test_out_of_quota_moves_to_the_next_free_source(tmp_path, monkeypatch):
+    key, asked = ready_scenes(tmp_path), []
+
+    def empty(*a):
+        asked.append("cloudflare")
+        raise images.NotReady("hết hạn mức")
+
+    monkeypatch.setitem(images.SOURCES, "cloudflare", empty)
+    monkeypatch.setitem(images.SOURCES, "agnes", lambda *a: asked.append("agnes") or jpeg())
+    monkeypatch.setitem(images.SOURCES, "fal", lambda *a: pytest.fail("nguồn tốn tiền không được tự dùng"))
+    for name, value in (("IMAGE_SOURCE", "cloudflare"), ("CLOUDFLARE_API_TOKEN", "x"), ("FAL_KEY", "x")):
+        monkeypatch.setenv(name, value)
+    with pytest.raises(images.NotReady):
+        images.paint(key, "p", [])
+    assert images.source() == "cloudflare"
+    monkeypatch.setenv("AGNES_API_KEY", "x")
+    assert images.paint(key, "p", []) and images.source() == "agnes" and asked == ["cloudflare", "agnes"]
+    settings.save({"FAL_KEY": "y"})
+    assert images.source() == "cloudflare"
+    with pytest.raises(ValueError):
+        settings.save({"IMAGE_FALLBACK": "kaggle"})
+
+
+def test_out_of_quota_still_gives_a_video_and_remembers_what_to_redraw(tmp_path, monkeypatch):
+    fake_ai(monkeypatch, choosing={"scenes": {}})
+    silent_voice(monkeypatch)
+    monkeypatch.setattr(project, "SIZES", {"wide": (320, 180), "tall": (180, 320)})
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "x")
+
+    def empty(*a):
+        raise images.NotReady("hết hạn mức")
+
+    monkeypatch.setitem(images.SOURCES, "cloudflare", empty)
+    key = ready_scenes(tmp_path)
+    project.edit(key, lambda p: [s.update(picture="", original=0) for s in p["scenes"]])
+    monkeypatch.setattr(story, "script", lambda key: None)
+    if not project.load(key)["art"]:
+        project.add_art(key, jpeg(), "Lan")
+    assert "tạm dùng tranh gốc" in web.everything(key)
+    data = project.load(key)
+    assert (project.folder(key) / "video.mp4").exists() and all(s["borrowed"] and s["original"] and "hết hạn mức" in s["error"] for s in data["scenes"])
+    assert images.cost(data)["left"] == len(data["scenes"])
+    monkeypatch.setitem(images.SOURCES, "cloudflare", lambda *a: jpeg())
+    images.draw(key)
+    assert not any(s.get("borrowed") or s["original"] for s in project.load(key)["scenes"])
+
+
+def test_newcomers_are_found_in_art_seen_earlier(tmp_path, monkeypatch):
+    asked = fake_ai(monkeypatch, finding={"found": {"Người Thiếc": [1, 77], "Lạ": [2]}},
+                    seeing={"pictures": [{"n": 1, "who": ["Người Thiếc", "Lan"], "about": "hai người", "boxes": {"Người Thiếc": [500, 0, 1000, 1000]}, "wears": {"Người Thiếc": "tin body, funnel hat"}}], "style": ""})
+    key = project.create(novel(tmp_path))
+    for name in ("a", "b"):
+        project.add_art(key, jpeg(), name)
+
+    def old(p):
+        p["people"] = [{"name": "Lan", "aliases": [], "look": "girl", "art": 2}, {"name": "Người Thiếc", "aliases": [], "look": "man made of tin"}]
+        p["art"][0].update(seen=True, who=["Lan"], about="cô bé và người máy", wears={"Lan": "blue dress"}, boxes={"Lan": [0, 0, 0.5, 1]}, solo=False, text=False)
+        p["art"][1].update(seen=True, who=["Lan"], about="cô bé", solo=True, text=False)
+
+    project.edit(key, old)
+    story.recognise(key)
+    data = project.load(key)
+    tin = data["people"][1]
+    assert tin["art"] == 1 and tin["drawn"] == "tin body, funnel hat" and data["people"][0]["art"] == 2
+    assert data["art"][0]["who"] == ["Lan", "Người Thiếc"] and data["art"][0]["wears"]["Lan"] == "blue dress" and set(data["art"][0]["boxes"]) == {"Lan", "Người Thiếc"}
+    story.recognise(key)
+    assert [a[0] for a in asked] == ["finding", "seeing"] and len(asked[1][3]) == 1
+
+
 def ready_scenes(tmp_path) -> str:
     key = project.create(novel(tmp_path), mode="quick")
     project.add_art(key, jpeg(size=(1600, 900)))
@@ -1560,3 +1639,171 @@ def test_camera_moves_keep_the_face_in_view(tmp_path, faces):
         seen = [shot.frame(t) for t in (0, 2, 4)]
         assert all((f[..., 0] > 200).sum() > whole * 0.75 for f in seen), number
         assert np.abs(seen[0].astype(int) - seen[2]).mean() > 0.2, number  # vẫn chuyển động
+
+
+# --- phim ---
+
+COLORS = ("red", "green", "blue", "white", "orange", "purple")
+
+
+@pytest.fixture(scope="session")
+def movie(tmp_path_factory) -> Path:
+    """30 giây, mỗi 5 giây một màu, có tiếng và phụ đề tiếng Anh nằm trong file."""
+    base = tmp_path_factory.mktemp("phim")
+    (base / "a.srt").write_text("".join(f"{n + 1}\n00:00:{n * 5 + 1:02d},000 --> 00:00:{n * 5 + 3:02d},000\n<i>Line {n + 1}</i>\n\n" for n in range(6)), encoding="utf-8")
+    inputs = [x for c in COLORS for x in ("-f", "lavfi", "-i", f"color={c}:s=480x200:d=5:r=24")]
+    render.ffmpeg(*inputs, "-f", "lavfi", "-i", "sine=f=440:d=30", "-i", base / "a.srt", "-filter_complex", "".join(f"[{n}:v]" for n in range(6)) + "concat=n=6:v=1[v]",
+                  "-map", "[v]", "-map", "6:a", "-map", "7", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "srt", "-metadata:s:s:0", "language=eng", base / "Phim thử.mkv")
+    return base / "Phim thử.mkv"
+
+
+def watched(user):
+    return {"panels": [{"n": int(n), "see": f"Lan ở cảnh {n}", "say": f"Lan: Câu {n}", "skip": n == "6", "cover": 9 if n == "3" else 1, "at": 50} for n in re.findall(r"^(\d+) \[", user, re.M)],
+            "people": [{"name": "Lan", "look": "girl"}], "pairs": []}
+
+
+FILMED = {"scenes": [{"voice": "Lan bước vào căn phòng xanh dương rồi quay ra ngay.", "from": 1, "to": 3, "panels": [{"k": 3, "on": "Lan bước"}, {"k": 2, "on": "rồi quay"}, {"k": 6}], "kind": "tell", "quote": 4},
+                     {"voice": "Cảnh này khiến tôi nghĩ nhiều về lựa chọn của Lan. " * 2, "from": 4, "to": 5, "panels": [{"k": 5}], "kind": "comment", "quote": 6}]}
+
+
+def film_ai(monkeypatch, **more):
+    monkeypatch.setattr(film, "minutes", lambda data, usual: 0.17)
+    return fake_ai(monkeypatch, shots=watched, filming=FILMED, reading={"summary": "Lan đi.", "people": [], "places": []}, checking={"problems": []}, **more)
+
+
+def color_at(path: Path, second: float) -> tuple:
+    clip = cv2.VideoCapture(str(path))
+    clip.set(cv2.CAP_PROP_POS_MSEC, second * 1000)
+    ok, frame = clip.read()
+    clip.release()
+    assert ok
+    blue, green, red = (int(v) for v in frame[frame.shape[0] // 3, frame.shape[1] // 2])
+    return red, green, blue
+
+
+def test_shots_are_found_but_fast_motion_is_not_chopped():
+    change = np.full(12 * 60, 1.0)
+    change[[120, 300]] = 40
+    change[400:460] = 25 + np.arange(60) % 3  # máy quay lắc mạnh liên tục
+    assert film.cuts(change) == [10.0, 25.0]
+    spans = film.spans([10.0, 10.5, 25.0], 60)
+    assert spans[0] == (0, 10.0) and spans[-1][1] == 60 and all(a[1] == b[0] for a, b in zip(spans, spans[1:])) and all(1.2 <= b - a <= 12 for a, b in spans)
+    assert len(film.spans([n * 2.0 for n in range(1, 3600)], 7200)) <= film.MOST
+
+
+def test_a_film_becomes_a_review_from_its_own_shots(tmp_path, monkeypatch, movie):
+    asked = film_ai(monkeypatch)
+    monkeypatch.setattr(images, "draw", lambda *a: pytest.fail("không được vẽ"))
+    monkeypatch.setattr(hearing, "listen", lambda *a: pytest.fail("đã có phụ đề thì không nghe"))
+    monkeypatch.setattr(project, "SIZES", {"wide": (320, 180), "tall": (180, 320)})
+    monkeypatch.setenv("MUSIC", "0")
+    silent_voice(monkeypatch, 4)
+    key = project.create(movie, mode="quick")
+    web.everything(key)
+    data = project.load(key)
+    assert data["heard"] == "trong phim" and [p["lines"][0][2] for p in data["panels"]] == [f"Line {n}" for n in range(1, 7)]
+    assert [round(p["start"]) for p in data["panels"]] == [0, 5, 10, 15, 20, 25]
+    shots = [a for a in asked if a[0] == "shots"]
+    assert len(shots) == 1 and len(shots[0][3]) == 1 and "3 [0:00:10] Line 3" in shots[0][2]
+    assert [s["panels"] for s in data["scenes"]] == [[3, 2], [5]] and [s.get("quote") for s in data["scenes"]] == [4, None]  # cảnh quay bị bỏ qua thì không chiếu, không trích
+    folder = project.folder(key)
+    video = folder / "video.mp4"
+    said = (folder / "video.srt").read_text(encoding="utf-8")
+    assert "Câu 4" in said and "Lan: Câu" not in said and "Trích đoạn phim" in (folder / "description.txt").read_text(encoding="utf-8")
+    red, green, blue = color_at(video, 0.8)
+    assert blue > 150 > red  # mở đầu bằng cảnh xanh dương
+    assert min(color_at(video, 5.2)) > 200  # cảnh trắng lúc nghe thoại gốc
+    assert abs(render.seconds_of(video) - (4 + 0.25 + 2.4 + 0.35 + 4 + 1.2)) < 0.3
+    film.read(key)
+    assert len([a for a in asked if a[0] == "shots"]) == 1
+    assert not list((folder / "work").glob("*.wav"))
+    with pytest.raises(ValueError):
+        project.follow(key)
+    with pytest.raises(ValueError):
+        web.save_scene(key, {"id": data["scenes"][0]["id"], "quote": 6})
+    web.save_scene(key, {"id": data["scenes"][0]["id"], "quote": 0})
+    web.save(key, {"mode": "full"})
+    assert project.load(key)["scenes"][0]["quote"] is None and project.load(key)["mode"] == "quick"
+
+
+def test_a_film_gives_vertical_shorts(tmp_path, monkeypatch, movie):
+    film_ai(monkeypatch, picking={"shorts": [{"from": 1, "to": 2, "hook": "Lan bị nhốt trong căn phòng lạ.", "title": "Căn phòng", "show": 1}]})
+    monkeypatch.setattr(shorts, "SHORTEST", 4)
+    silent_voice(monkeypatch, 2)
+    key = project.create(movie, mode="deep")
+    story.script(key)
+    assert shorts.make(key) == 1
+    assert color_at(project.folder(key) / "short-1.mp4", 1)[2] > 150
+
+
+def test_the_same_film_stretch_never_runs_long(tmp_path, monkeypatch, movie):
+    film_ai(monkeypatch)
+    silent_voice(monkeypatch, 20)
+    key = project.create(movie, mode="quick")
+    story.script(key)
+    data = project.load(key)
+    render.speak(key)
+    plan, total = render.timeline(key, data)
+    shots = render.clips(key, data, plan, Path("x"), (320, 180))
+    assert shots[0].start == 0 and abs(shots[-1].end - total) < 0.001 and all(abs(a.end - b.start) < 1e-6 for a, b in zip(shots, shots[1:]))
+    assert all(c.end - c.start <= film.EXCERPT + 0.05 for c in shots) and all(c.src + c.end - c.start <= 30.1 for c in shots) and all(c.panel["id"] != 6 for c in shots)
+
+
+def test_a_clip_gives_frames_in_any_order_and_survives_the_end(movie):
+    picture = movie.with_name("x.jpg")
+    picture.write_bytes(jpeg("gray"))
+    clip = film.Clip(movie, (320, 180), 10, 12, 4.0, {"at": 0.9}, picture, 2.4, 30)
+    clip.prepare()
+    try:
+        later, sooner = clip.frame(11.5), clip.frame(10.9)
+        assert later.shape == (180, 320, 3) and later[90, 160][1] > 100 > later[90, 160][0] and sooner[90, 160][0] > 200
+    finally:
+        clip.ready = None
+    end = film.Clip(movie, (180, 320), 0, 2, 29.5, {}, picture, 2.4, 30)
+    end.prepare()
+    assert end.frame(2.0)[130, 90][2] > 100 and end.process
+    process = end.process
+    end.ready = None
+    assert process.poll() is not None
+
+
+def test_film_uploads_go_to_disk_and_take_subtitles(site, tmp_path, monkeypatch, movie):
+    body = movie.read_bytes()
+    for _ in range(5):  # từ chối sớm vẫn phải nhận hết phần đang gửi
+        assert site("/new?name=a.mkv&mode=quick", body + bytes(4_000_000), token="sai")[0] == 403
+    assert site("/new?name=a.mkv&mode=full", body)[0] == 400
+    assert site("/new?name=a.mkv&mode=quick", b"khong phai phim" * 99)[0] == 400
+    code, reply = site("/new?name=a.mkv&mode=deep&title=Phim", body)
+    key = json.loads(reply)["key"]
+    assert code == 200 and not list(config.data_dir().glob("upload-*")) and len(list(project.home().iterdir())) == 1
+    ass = "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,20\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\i1}Xin chào\\Nbạn\n"
+    assert json.loads(site(f"/subs/{key}?name=a.ass", ass.encode())[1]) == {"lines": 1}
+    assert project.load(key)["lines"] == [[1.0, 2.5, "Xin chào bạn"]] and project.load(key)["heard"] == "file"
+    assert site(f"/subs/{key}?name=a.srt", b"khong co gi")[0] == 400 and site(f"/subs/{key}?name=a.exe", b"x")[0] == 400
+    data = json.loads(site(f"/data/{key}")[1])
+    assert set(data["modes"]) == {"deep", "quick"} and any("Facebook" in a for a in data["advice"]) and "lines" not in data
+
+
+def test_a_film_without_subtitles_is_listened_to(tmp_path, monkeypatch, movie):
+    silent = tmp_path / "im.mp4"
+    render.ffmpeg("-i", movie, "-map", "0:v", "-map", "0:a", "-c", "copy", silent)
+    monkeypatch.setattr(hearing, "listen", lambda path, work, seconds: [[1.0, 2.0, "Hello"]])
+    key = project.create(silent, mode="quick")
+    film.listen(key)
+    film.split(key)
+    data = project.load(key)
+    assert data["heard"] == "máy nghe" and data["panels"][0]["lines"] == [[1.0, 2.0, "Hello"]]
+    assert film.quoted(data, 1) is None  # AI chưa dịch câu thoại
+
+
+def test_film_reviews_stay_short():
+    data = {"film": {"duration": 720}, "mode": "deep", "minutes": 0}
+    assert story.target(data, 2) == pytest.approx(4.8) and story.target({**data, "mode": "quick"}, 2) == pytest.approx(2.4) and story.target({**data, "minutes": 3}, 2) == 3
+    assert story.target({**data, "film": {"duration": 7200}}, 6) == 16
+
+
+def test_heard_words_do_not_stretch_over_silence():
+    words = [[10.0, 20.0, " Sir,"], [20.0, 20.4, " can"], [20.4, 45.0, " I?"], [45.0, 45.5, " Stay"], [45.5, 46.0, " away!"]]
+    assert hearing.phrases(words) == [[18.8, 21.6, "Sir, can I?"], [45.0, 46.0, "Stay away!"]]
+    assert hearing.phrases([[0, 1, "行く"], [1, 1.8, "ぞ。"], [1.9, 2.4, "待て"]]) == [[0, 1.8, "行くぞ。"], [1.9, 2.4, "待て"]]
+    assert hearing.phrases([]) == []

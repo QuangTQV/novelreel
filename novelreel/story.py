@@ -355,8 +355,43 @@ def boxes(raw, names: dict) -> dict:
     return out
 
 
-def look(key: str) -> None:
-    """Nhờ AI xem tranh gốc: ai trong tranh, nét vẽ thế nào. AI không xem được ảnh thì bỏ qua, người dùng tự gán."""
+FINDING = """Tìm tranh gốc có thể có mặt các nhân vật vừa xuất hiện trong truyện. Mỗi tranh chỉ có một câu tả viết lúc chưa biết tên họ.
+Trả về JSON: {"found": {"tên nhân vật": [số tranh, tối đa 4, khả năng cao đứng trước]}}. Chỉ ghi khi câu tả hợp với ngoại hình hoặc vai trò của người đó; không có thì để []."""
+
+
+def recognise(key: str) -> None:
+    """Tranh được xem khi chưa biết các nhân vật xuất hiện về sau. Có người mới chưa có tranh mẫu thì xem lại những tranh có thể có họ."""
+    data = project.load(key)
+    new = [p for p in data["people"] if not p.get("art") and not p.get("sought")]
+    art = [a for a in data["art"] if a["seen"] and a.get("about") and not a.get("made")]
+    if not new or not art:
+        return
+    log.info("AI đang tìm %s nhân vật mới trong tranh gốc", len(new))
+    ids, names = {a["id"] for a in art}, {p["name"] for p in new}
+    try:
+        reply = ask(FINDING, "Nhân vật:\n" + "\n".join(f"- {p['name']} ({', '.join(p.get('aliases', []))}): {p.get('look', '')}. {p.get('role', '')}" for p in new)
+                    + "\n\n" + "\n".join(f"Tranh {a['id']}: {a['about']}" for a in art), lambda d: d["found"].items())
+    except RuntimeError as error:
+        log.warning("Chưa tìm được nhân vật mới trong tranh: %s", error)
+        return
+    again = {n for name, found in reply["found"].items() if name in names and isinstance(found, list) for n in found[:4] if n in ids}
+
+    def change(p):
+        for q in p["people"]:
+            if q["name"] in names:
+                q["sought"] = True
+        for a in p["art"]:
+            if a["id"] in again:
+                a["seen"] = False
+
+    project.edit(key, change)
+    if again:
+        look(key, True)
+
+
+def look(key: str, again: bool = False) -> None:
+    """Nhờ AI xem tranh gốc: ai trong tranh, nét vẽ thế nào. AI không xem được ảnh thì bỏ qua, người dùng tự gán.
+    again: xem lại tranh đã xem, chỉ thêm người mới chứ không bỏ người đã nhận ra."""
     data = project.load(key)
     waiting = [a for a in data["art"] if not a["seen"]]
     names = {_same(n): p["name"] for p in data["people"] for n in (p["name"], *p.get("aliases", []))}
@@ -382,10 +417,15 @@ def look(key: str) -> None:
                 record = next((a for a in p["art"] if a["id"] == art["id"]), None)
                 seen = found.get(n)
                 if record and seen:
+                    old = {k: dict(record.get(k) or {}) for k in ("wears", "boxes")} if again else {}
                     record.update(seen=True, about=str(seen.get("about") or "")[:300], solo=bool(seen.get("solo")), text=bool(seen.get("text")),
-                                  who=record["who"] or [names[_same(w)] for w in seen.get("who") or [] if _same(w) in names],
+                                  who=[*dict.fromkeys([*record["who"], *(names[_same(w)] for w in seen.get("who") or [] if _same(w) in names)])] if again else record["who"] or [names[_same(w)] for w in seen.get("who") or [] if _same(w) in names],
                                   wears={names[_same(w)]: " ".join(str(t).split())[:400] for w, t in (seen.get("wears") if isinstance(seen.get("wears"), dict) else {}).items() if _same(w) in names and t},
                                   boxes={} if seen.get("solo") else boxes(seen.get("boxes"), names))
+                    for field, kept in old.items():
+                        record[field] = {**record[field], **kept}
+                elif record and again:
+                    record["seen"] = True
             p["style"] = p["style"] or str(reply.get("style") or "")[:400]
 
         project.edit(key, change)
@@ -555,6 +595,12 @@ def length(text: str) -> int:
     return len(text.split()) + len(CJK.findall(text)) // 3
 
 
+def target(data: dict, summaries: int) -> float:
+    """Số phút của bản review: người dùng đặt, không thì tự chọn theo độ dài tác phẩm."""
+    usual = default_minutes(data["mode"], summaries)
+    return data["minutes"] or (film.minutes(data, usual) if data.get("film") else usual)
+
+
 def default_minutes(mode: str, summaries: int) -> float:
     return 2.5 if mode == "quick" else min(25, max(8, 4 + 2 * summaries))
 
@@ -635,7 +681,7 @@ def write(key: str) -> None:
     total = len(data["summaries"])
     manga = data.get("manga")
     whole = manga and data["mode"] == "full"
-    words = comic.words(data) if whole else round((data["minutes"] or default_minutes(data["mode"], total)) * 190)
+    words = comic.words(data) if whole else round(target(data, total) * 190)
     count = total if whole else 1 if data["mode"] == "quick" else min(max(1, round(words / SECTION)), max(1, total))
     texts = texts_of(key)
     story_line = outline(key)
@@ -667,7 +713,7 @@ def write(key: str) -> None:
             where = f"Đây là video thứ {data.get('part', 2)} của loạt, kể tiếp video trước. Câu đầu vẫn vào thẳng điều gây tò mò của phần này, rồi nhắc chuyện trước trong một hai câu; đừng kể lại dài, đừng giới thiệu nhân vật cũ như người mới. " + where
             if data.get("told"):
                 where += f"\nLời kể của các video trước, chỉ để giữ đúng cách gọi từng nhân vật (đã gọi ai là anh, cô hay nó thì gọi y như vậy) và giọng kể, không chép lại: <truoc>{data['told']}</truoc>"
-        telling, form = (comic.TELLING, comic.SCRIPT) if manga else (WRITING, SCRIPT)
+        telling, form = (film.TELLING, film.SCRIPT.replace("{quotes}", f"tối đa {max(1, round(goal / 250))}")) if data.get("film") else (comic.TELLING, comic.SCRIPT) if manga else (WRITING, SCRIPT)
         reply = ask(telling[data["mode"]] + "\n" + form.format(language=data["language"]) + extra,
                     f"{bible(data)}\n\nMạch toàn truyện:\n{story_line}\n\nSự kiện chính của đoạn này:\n{events or '(tự chọn)'}\n\n{where}\nLời bình ngay trước: {spoken or '(chưa có)'}\n\n"
                     f"Viết khoảng {goal} chữ, chia khoảng {pictures} cảnh.\n\n<truyen>\n{numbered(lines)}\n</truyen>", check)
@@ -685,6 +731,8 @@ def write(key: str) -> None:
                     made.update(image="", original=0, effect="", panels=comic.pick(p, raw, [line for _, line in lines[a - 1:b]], used), kind="comment" if raw.get("kind") == "comment" else "tell")
                     made["cues"] = comic.cues(raw, made["panels"])
                     used.update(made["panels"])
+                    if p.get("film") and film.quoted(p, raw.get("quote")) and raw["quote"] not in {s.get("quote") for s in p["scenes"]}:
+                        made["quote"] = raw["quote"]
                 p["scenes"].append(made)
             p["cut"] = n + 1
 
@@ -755,11 +803,12 @@ def prepare(key: str) -> None:
     """Đọc truyện và xem tranh."""
     recall(key)
     if project.load(key).get("manga"):
-        comic.prepare(key)
+        (film if project.load(key).get("film") else comic).prepare(key)
         read(key)
         return
     read(key)
     look(key)
+    recognise(key)
 
 
 def script(key: str) -> None:
@@ -871,4 +920,4 @@ def rewrite(key: str, number: int, request: str) -> dict:
     return {k: clean[k] for k in ("voice", "image", "people", "place")}
 
 
-from . import comic  # noqa: E402  (comic dùng lại các hàm ở trên)
+from . import comic, film  # noqa: E402  (comic dùng lại các hàm ở trên)

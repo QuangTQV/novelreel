@@ -6,6 +6,7 @@ import logging
 import re
 import secrets
 import threading
+import time
 import webbrowser
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,11 +14,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import urlopen
 
-from . import book, colab, config, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu
+from . import book, colab, config, film, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu
 
 log = logging.getLogger("novelreel.web")
 TOKEN = secrets.token_urlsafe(16)  # chặn trang web khác gửi lệnh hộ
 MAX_UPLOAD = 500 * 1024 ** 2
+MAX_FILM = 20 * 1024 ** 3
 STATE = {"running": False, "key": "", "message": "", "error": "", "done": ""}
 LOCK = threading.Lock()
 STATIC = Path(__file__).with_name("static")
@@ -37,12 +39,24 @@ def draw_all(key: str) -> str:
     return f"Còn {failed} cảnh chưa vẽ được, xem lý do ở từng cảnh" if failed else "Đã vẽ xong"
 
 
+def finish(key: str) -> str:
+    """Vẽ hết các cảnh; hết lượt vẽ thì mượn tranh gốc để vẫn ra được video."""
+    try:
+        return draw_all(key)
+    except images.NotReady as error:
+        if not project.load(key)["art"]:
+            raise
+        log.warning("%s. Dùng tạm tranh gốc", error)
+        left = images.borrow(key, str(error))
+        return f"{left} cảnh đang tạm dùng tranh gốc vì hết lượt vẽ. Khi có lượt lại, bấm Vẽ tranh còn thiếu rồi Dựng video"
+
+
 def everything(key: str) -> str:
     story.script(key)
     if project.load(key).get("manga"):
         render.render(key)
         return "Video đã xong"
-    note = draw_all(key)
+    note = finish(key)
     render.render(key)
     return "Video đã xong" + (f". {note}" if note != "Đã vẽ xong" else "")
 
@@ -118,9 +132,9 @@ def view(key: str) -> dict:
     elif data["mode"] == "full":
         minutes = size / story.rate(chapters[0]["text"]) / 60
     else:
-        minutes = data["minutes"] or story.default_minutes(data["mode"], parts)
+        minutes = story.target(data, parts)
     left = images.cost(data)
-    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab", "earlier", "told")}, "more": bool(data.get("scripted")) and data["last"] < len(data["chapters"]), "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": story.comic.MODES if data.get("manga") else project.MODES,
+    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab", "earlier", "told", "lines")}, "more": bool(data.get("scripted")) and data["last"] < len(data["chapters"]), "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": film.MODES if data.get("film") else story.comic.MODES if data.get("manga") else project.MODES,
             "pages": sum(len(c.get("pages", [])) for c in chapters),
             "estimate": {"characters": size, "parts": parts, "minutes": round(minutes, 1), "pictures": len(data["scenes"]) or round(minutes * 60 / story.seconds()), **left},
             "files": {name: int((project.folder(key) / name).stat().st_mtime) for name in RESULTS if (project.folder(key) / name).exists()}}
@@ -143,7 +157,16 @@ def advice(data: dict) -> list[str]:
         out.append("Thêm nhận xét của chính bạn trong Tùy chọn: video tóm tắt thuần túy dễ bị coi là nội dung lặp lại, thiếu góc nhìn riêng.")
     if data.get("rights") in ("", "none"):
         out.append("Bạn chưa xác nhận có quyền dùng truyện này. Đăng công khai cần được tác giả cho phép; tranh gốc cũng có bản quyền riêng.")
-    if data.get("manga") and data.get("rights") not in ("own", "free"):
+    if data.get("film"):
+        if data.get("rights") not in ("own", "free"):
+            out.append("YouTube, Facebook và TikTok tự quét hình và tiếng của phim. Video có thể bị chặn hoặc mất tiền dù là review, vì hãng phim được quyền yêu cầu. Lời bình của riêng bạn giúp ích khi khiếu nại nhưng không bảo đảm. Nên làm video ngắn, ít câu thoại gốc, ghi tên phim và hãng.")
+        if data.get("heard") == "không có":
+            out.append("Phim không có lời thoại nào nên AI chỉ dựa vào hình. Có file phụ đề thì đưa vào ở mục Các cảnh quay rồi làm lại.")
+        elif data.get("heard") == "máy nghe":
+            out.append("Lời thoại do máy nghe nên có thể sai tên riêng. Có file phụ đề .srt thì đưa vào sẽ chính xác hơn.")
+        if data["minutes"] and data["minutes"] * 60 > data["film"]["duration"] * 0.5:
+            out.append("Video dài hơn nửa phim, gần như chiếu lại phim. Hãy giảm số phút.")
+    elif data.get("manga") and data.get("rights") not in ("own", "free"):
         out.append("Video chiếu nhiều khung truyện dễ bị chủ sở hữu khiếu nại bản quyền, kể cả khi là review. Chỉ dùng số khung cần thiết, và ghi tên tác giả, nhà xuất bản trong mô tả.")
     if data["first"] > 1 and not project.past(data) and not data.get("earlier"):
         out.append(f"Video bắt đầu từ chương {data['first']} mà AI chưa biết chuyện trước đó. Nếu đã làm video cho các chương trước thì bấm Làm video tiếp theo ở dự án đó, hoặc tự ghi vào ô Chuyện trước đó trong Tùy chọn.")
@@ -222,11 +245,11 @@ def save(key: str, asked: dict) -> int:
             p["minutes"] = max(0.0, min(180.0, float(asked["minutes"] or 0)))
         if "translate" in asked:
             p["translate"] = bool(asked["translate"])
-        if p.get("manga") and asked.get("direction") in ("rtl", "ltr", "down") and asked["direction"] != p["direction"]:
+        if p.get("manga") and not p.get("film") and asked.get("direction") in ("rtl", "ltr", "down") and asked["direction"] != p["direction"]:
             p.update(direction=asked["direction"], panels=[], summaries={}, events=[], digest={}, missed=[], scenes=[], cut=0, scripted=False)
         if asked.get("shape") in project.SIZES:
             p["shape"] = asked["shape"]
-        if asked.get("mode") in project.MODES and asked["mode"] != p["mode"]:
+        if asked.get("mode") in (film.MODES if p.get("film") else project.MODES) and asked["mode"] != p["mode"]:
             p.update(mode=asked["mode"], scenes=[], cut=0, scripted=False, missed=[])
         if "first" in asked or "last" in asked:
             first, last = int(asked.get("first") or p["first"]), int(asked.get("last") or p["last"])
@@ -275,8 +298,14 @@ def save_scene(key: str, asked: dict) -> None:
             if not panels:
                 raise ValueError("Cảnh cần ít nhất một khung có thật, hãy xem số khung ở mục Các khung truyện")
             now["panels"] = panels
+        if "quote" in asked and p.get("film"):
+            number = int(asked["quote"] or 0)
+            if number and not film.quoted(p, number):
+                raise ValueError(f"Cảnh quay {number} không có câu thoại dùng được: cần có lời và dài không quá {film.QUOTE:.0f} giây")
+            now["quote"] = number or None
         if "original" in asked:
             now.update(original=asked["original"] if asked["original"] in {a["id"] for a in p["art"]} else 0, error="")
+            now.pop("borrowed", None)
             if now["original"]:
                 now["picture"] = ""
         if asked.get("split"):  # tách thành hai cảnh ở giữa, tại chỗ hết câu
@@ -307,10 +336,11 @@ def home() -> bytes:
     rows = "".join(f'<a class="card" href="/p/{p["key"]}"><b>{escape(p["title"] or "")}{f" - Phần {p['part']}" if p.get("part") else ""}</b><span>{escape(project.MODES.get(p["mode"], ""))}, {p["scenes"]} cảnh'
                    f'{", đã có video" if p["video"] else ""}</span></a>' for p in project.every())
     modes = "".join(f'<option value="{k}"{" selected" if k == "quick" else ""}>{escape(v)}</option>' for k, v in project.MODES.items())
-    return page("NovelReel", f"""<h1>Biến truyện thành video</h1>
+    return page("NovelReel", f"""<h1>Biến truyện và phim thành video review</h1>
 <form id="new" class="panel">
-<label class="wide">File truyện <input type="file" name="book" accept="{",".join((*book.KINDS, ".cbz", ".zip"))}" required><small>Tiểu thuyết: {", ".join(k[1:].upper() for k in book.KINDS)}. Truyện tranh: CBZ, ZIP, PDF, EPUB; mỗi thư mục trong file nén là một chương</small></label>
-<label>Loại truyện <select name="kind"><option value="novel">Tiểu thuyết, AI vẽ tranh</option><option value="manga">Truyện tranh, dùng khung có sẵn</option></select></label>
+<label class="wide">File truyện hoặc phim <input type="file" name="book" accept="{",".join((*book.KINDS, ".cbz", ".zip", *film.KINDS))}" required><small>Tiểu thuyết: {", ".join(k[1:].upper() for k in book.KINDS)}. Truyện tranh: CBZ, ZIP, PDF, EPUB; mỗi thư mục trong file nén là một chương. Phim: MP4, MKV, MOV, WEBM, AVI</small></label>
+<label>Loại <select name="kind"><option value="novel">Tiểu thuyết, AI vẽ tranh</option><option value="manga">Truyện tranh, dùng khung có sẵn</option><option value="film">Phim, anime, dùng cảnh trong phim</option></select></label>
+<label class="wide" data-for="film">Phụ đề (không bắt buộc) <input type="file" name="subs" accept="{",".join(film.SUBS)}"><small>Bỏ trống thì dùng phụ đề có sẵn trong phim; không có nữa thì máy tự nghe, lần đầu tải khoảng 2 GB</small></label>
 <label data-for="manga">Chiều đọc <select name="direction"><option value="rtl">Phải sang trái (manga Nhật)</option><option value="ltr">Trái sang phải (comic, manhua)</option><option value="down">Trên xuống (webtoon)</option></select></label>
 <label class="wide" data-for="novel">Tranh gốc (không bắt buộc) <input type="file" name="art" accept="image/*" multiple><small>Đặt tên file theo tên nhân vật thì khớp chính xác nhất, ví dụ <i>Lan Anh.jpg</i></small></label>
 <label class="wide">Tiếp theo của <select name="after"><option value="">Truyện mới</option>{"".join(f'<option value="{p["key"]}">{escape(p["title"] or "")}{" - Phần " + str(p["part"]) if p.get("part") else ""}</option>' for p in project.every() if p["scripted"])}</select><small>Chọn khi file này kể tiếp một video đã làm: giữ nhân vật, xưng hô, tranh mẫu, nét vẽ và mạch chuyện</small></label>
@@ -318,15 +348,15 @@ def home() -> bytes:
 <label>Chế độ <select name="mode">{modes}</select></label>
 <label>Khổ video <select name="shape"><option value="wide">Ngang 16:9</option><option value="tall">Dọc 9:16</option></select></label>
 <label>Số phút (review) <input name="minutes" type="number" min="0" max="180" step="0.5" placeholder="tự chọn"></label>
-<label>Từ chương <input name="first" type="number" min="1" value="1"></label>
-<label>Đến chương <input name="last" type="number" min="1" placeholder="tự chọn"></label>
+<label data-for="novel manga">Từ chương <input name="first" type="number" min="1" value="1"></label>
+<label data-for="novel manga">Đến chương <input name="last" type="number" min="1" placeholder="tự chọn"></label>
 <label>Ngôn ngữ lời đọc <input name="language" value="tiếng Việt"></label>
 <label class="check" data-for="novel"><input type="checkbox" name="translate" value="1"> Chế độ đầy đủ: truyện đang ở tiếng khác, hãy dịch</label>
 <label>Kết truyện (review) <select name="spoil"><option value="all">Kể hết</option><option value="hint">Chỉ gợi mở</option><option value="none">Giấu hoàn toàn</option></select></label>
 <label>Quyền dùng truyện <select name="rights"><option value="">Chưa chọn</option>{"".join(f'<option value="{k}">{v}</option>' for k, v in project.RIGHTS.items())}</select></label>
 <label class="wide">Nhận xét của bạn (review) <textarea name="opinion" rows="2" placeholder="Bạn thích, chê hay nghĩ gì về truyện? AI sẽ đưa vào video đúng ý bạn"></textarea></label>
 <label class="wide">Ghi chú cho AI <textarea name="notes" rows="2" placeholder="Bối cảnh, xưng hô, điều cần nhấn mạnh hoặc tránh tiết lộ"></textarea></label>
-<button class="main">Tạo dự án</button><p class="wide note">Chỉ dùng truyện và tranh bạn có quyền dùng. Chế độ đầy đủ đọc nguyên văn nên cần được tác giả cho phép nếu bạn đăng công khai.</p></form>
+<button class="main">Tạo dự án</button><p class="wide note">Chỉ dùng truyện, tranh và phim bạn có quyền dùng. Chế độ đầy đủ đọc nguyên văn nên cần được tác giả cho phép nếu bạn đăng công khai.</p></form>
 <h2>Đã tạo</h2><div class="cards">{rows or "<p>Chưa có dự án nào.</p>"}</div>""", "home.js")
 
 
@@ -427,9 +457,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         length = int(self.headers.get("Content-Length", 0))
-        if length > MAX_UPLOAD:
-            self.close_connection = True
-            return self._fail(413, "File quá lớn")
+        movie = url.path == "/new" and film.is_film(Path(parse_qs(url.query).get("name", [""])[0]))
+        if length > (MAX_FILM if movie else MAX_UPLOAD):
+            return self._refuse(413, "File quá lớn", length)
+        if movie:
+            return self._film({k: v[0] for k, v in parse_qs(url.query).items()}, length)
         body = self.rfile.read(length)
         if self.headers.get("X-Token") != TOKEN:
             return self._fail(403, "Hãy tải lại trang rồi thử lại")
@@ -438,6 +470,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parts == ["new"]:
                 return self._json({"key": self._new(query, body)})
+            if parts[0] == "subs" and len(parts) == 2:
+                if STATE["running"] and STATE["key"] == parts[1]:
+                    raise Busy("Đang xử lý phim này, hãy dừng trước")
+                return self._json({"lines": film.add_subs(parts[1], query.get("name", ""), body)})
             if parts[0] == "colab-result" and len(parts) == 2:
                 if STATE["running"] and STATE["key"] == parts[1]:
                     raise Busy("Đang xử lý truyện này, hãy chờ hoặc dừng trước")
@@ -467,6 +503,43 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("Yêu cầu lỗi")
             self._fail(502, f"{type(error).__name__}, hãy thử lại")
 
+    def _refuse(self, code: int, text: str, left: int) -> None:
+        """Trả lời rồi nhận nốt phần đang gửi. Đóng ngay thì trình duyệt chỉ thấy lỗi mạng, không thấy lý do."""
+        self.close_connection = True
+        try:
+            self._fail(code, text)
+            self.wfile.flush()
+            until = time.monotonic() + 20
+            while left > 0 and time.monotonic() < until and (chunk := self.rfile.read(min(left, 1 << 20))):
+                left -= len(chunk)
+        except OSError:
+            pass
+
+    def _film(self, query: dict, length: int) -> None:
+        """Phim nặng hàng GB nên ghi thẳng ra đĩa, không giữ trong bộ nhớ."""
+        if self.headers.get("X-Token") != TOKEN:
+            return self._refuse(403, "Hãy tải lại trang rồi thử lại", length)
+        path = config.data_dir() / f"upload-{secrets.token_hex(4)}{Path(query['name']).suffix.lower()}"
+        try:
+            with path.open("wb") as out:
+                left = length
+                while left > 0 and (chunk := self.rfile.read(min(left, 1 << 20))):
+                    out.write(chunk)
+                    left -= len(chunk)
+            if left:
+                raise ValueError("Phim tải lên chưa trọn, hãy thử lại")
+            self._json({"key": self._create(path, query)})
+        except (ValueError, RuntimeError) as error:
+            self._fail(400, str(error))
+        except ConnectionError:
+            pass
+        except OSError as error:
+            log.exception("Không lưu được phim")
+            self.close_connection = True
+            self._fail(507, "Không lưu được phim, hãy kiểm tra dung lượng ổ đĩa" if error.errno == 28 else "Không lưu được phim")
+        finally:
+            path.unlink(missing_ok=True)
+
     def _new(self, query: dict, body: bytes) -> str:
         suffix = Path(query.get("name", "")).suffix.lower()
         comics = query.get("kind") == "manga" or suffix in (".cbz", ".zip", ".cbr", ".rar")
@@ -477,11 +550,14 @@ class Handler(BaseHTTPRequestHandler):
         path = config.data_dir() / f"upload-{secrets.token_hex(4)}{suffix}"
         path.write_bytes(body)
         try:
-            return project.create(path, query.get("title") or Path(query["name"]).stem * (suffix != ".epub"), query.get("mode", "quick"), query.get("shape", "wide"),
-                                  query.get("language", ""), query.get("translate") == "1", float(query.get("minutes") or 0), int(query.get("first") or 1),
-                                  int(query.get("last") or 0), query.get("notes", ""), spoil=query.get("spoil", "all"), opinion=query.get("opinion", ""), rights=query.get("rights", ""), manga=comics, direction=query.get("direction", "rtl"), after=query.get("after", ""))
+            return self._create(path, query, comics)
         finally:
             path.unlink(missing_ok=True)
+
+    def _create(self, path: Path, query: dict, comics: bool = False) -> str:
+        return project.create(path, query.get("title") or Path(query["name"]).stem * (path.suffix != ".epub"), query.get("mode", "quick"), query.get("shape", "wide"),
+                              query.get("language", ""), query.get("translate") == "1", float(query.get("minutes") or 0), int(query.get("first") or 1),
+                              int(query.get("last") or 0), query.get("notes", ""), spoil=query.get("spoil", "all"), opinion=query.get("opinion", ""), rights=query.get("rights", ""), manga=comics, direction=query.get("direction", "rtl"), after=query.get("after", ""))
 
     def _do(self, parts: list[str], asked: dict):
         name, key = parts[0], parts[1] if len(parts) == 2 else ""

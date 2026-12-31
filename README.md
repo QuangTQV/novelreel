@@ -2,7 +2,7 @@
 
 **English** | [Tiếng Việt](README.vi.md)
 
-**Turn light novels, web novels and manga into narrated videos.**
+**Turn light novels, web novels and manga into narrated videos, and films or anime into review videos.**
 
 [![Test](https://github.com/QuangTQV/novelreel/actions/workflows/test.yml/badge.svg)](https://github.com/QuangTQV/novelreel/actions/workflows/test.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
@@ -43,6 +43,24 @@ python -m novelreel make webtoon.pdf --manga --direction down --vertical
 Forms of address are kept for each pair of characters and can change from a given chapter. Edit them under **Nhân vật** (characters), one line per direction: `12: Nam -> Lan: anh / em`. This works for novels too.
 
 NovelReel does not download comics from websites. Showing many panels can lead to copyright claims even in a review, so use comics you have the right to use.
+
+## Films and anime
+
+Choose an MP4, MKV, MOV, WEBM or AVI file and NovelReel makes an in-depth or quick review from **short clips of the film itself**. There is no full mode: it does not play the film back.
+
+1. The film is split into shots. Dialogue comes from the subtitle file you add (SRT, ASS, VTT), then from text subtitles inside the video, and only then from speech recognition on your computer (about 2 GB, installed the first time it is needed).
+2. The AI looks at one frame per shot next to the dialogue, records who does and says what, and skips logos and credits.
+3. It writes the commentary, picks the shots to show and chooses a few original lines worth hearing. You can edit all three in every scene.
+4. Each shot appears when the voice reaches it. No clip runs longer than 7 seconds without a cut. The film's own sound stays low under the narration (`FILM_SOUND`, 15% by default, 0 turns it off) and returns to full level for the chosen lines, with translated subtitles.
+
+By default a review takes at most 40% of the film's length in depth, 20% for a quick one. For a series, choose the previous episode under **Tiếp theo của** (continues) to keep characters, forms of address and the story so far.
+
+```bash
+python -m novelreel make film.mkv --mode deep
+python -m novelreel make episode2.mp4 --mode quick --subs episode2.srt --after PROJECT_KEY
+```
+
+**Copyright.** Platforms match picture and sound automatically, so a review can still be blocked or lose its revenue. Your own commentary helps in a dispute but guarantees nothing. NovelReel does not download films and has no tricks to avoid detection.
 
 ## How it works
 
@@ -159,9 +177,10 @@ python -m novelreel resume <project>                                            
 - Name art files after the characters, for example `Alice.jpg`. Otherwise the AI looks at the pictures and matches them itself.
 - Check the character sheet before drawing. The reference picture and the description matter most.
 - Before the scenes, each main character gets a full-body sheet based on the original art. Press **3a** on the project page to draw only the sheets, then approve or redraw them. `CHARACTER_SHEETS=0` skips this step.
-- After drawing, the AI inspects every picture for extra people, mixed-up characters or stray text, compares them with each character's reference, and redraws the bad ones up to twice. What still looks wrong is flagged for you. On Kaggle it only flags. `PICTURE_CHECK=0` turns this off.
+- After drawing, the AI inspects every picture for extra people, mixed-up characters or stray text, compares them with each character's reference or, without one, the written description, and redraws the bad ones up to twice. What still looks wrong is flagged for you. On Kaggle it only flags. `PICTURE_CHECK=0` turns this off.
 - Before rendering, the AI also marks where the faces are, so close views keep heads in frame, and picks the picture for the thumbnail.
 - When a character changes clothes, gets hurt or grows up, the sheet records it by chapter, for example `12: school uniform`. The AI fills this in while reading and you can edit it.
+- When someone new appears later in the story, the AI goes back to the original art to look for them.
 - Group art is cut into one reference per person, so the model does not mix up faces.
 
 **For reviews that are accurate and your own**
@@ -184,10 +203,12 @@ python -m novelreel next PROJECT_KEY --to 20
 python -m novelreel make volume2.epub --after PROJECT_KEY
 ```
 
+**When the image service runs out for the day**, NovelReel moves to the next source in `IMAGE_FALLBACK` that has a key. By default only free ones are listed, so it never spends money on its own. If none is left, **Làm hết các bước** (do every step) borrows original art, finishes the video and marks the scenes to redraw later.
+
 **When the image service refuses a scene**, NovelReel describes it more gently and tries once more, then borrows a suitable piece of original art and says so on that scene.
 
 **Short clips from a long video**
-- Press **Cắt video ngắn** (cut short videos) once the script is done. The AI picks one to three gripping stretches, writes an opening line that says who is in trouble, and renders each as a vertical video under a minute.
+- Press **Cắt video ngắn** (cut short videos) once the script is done. The AI picks one to three gripping stretches, writes an opening line that says who is in trouble, checks that line against the story so it does not mislead, and renders each as a vertical video under a minute.
 
 ```bash
 python -m novelreel shorts PROJECT_KEY
@@ -212,6 +233,7 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Manga | Run with Claude on two episodes of the open webcomic Pepper&Carrot (16 pages, 64 panels, left to right): panels, speakers and credit pages were read correctly, and an in-depth review of just under 4 minutes took 11 minutes, more than half of it waiting for the free voice and rendering. Then on 26 black-and-white, right-to-left pages of *Give My Regards to Black Jack* by SHUHO SATO: 131 panels read with none missed, and a review of just under 4 minutes took under 10 minutes |
 | Finding panels | On 40 pages of that manga, the panels and their order were right on all 40, checked by eye; the earlier version managed 10. Slanted gutters, small inset panels and staggered columns can still go wrong |
 | Continuing a story in a second video | Script written with Claude for the next 14 pages of that manga: names, forms of address and earlier events carried over. Without the first video, the hero had no name and addressed people differently. Then three videos in a row from *The Wonderful Wizard of Oz*, chapters 1 to 9, about a minute each: characters, forms of address and earlier events carried over. New names and pronunciations entered in the second video reached the other two |
+| Films and anime | Run with Claude on two open films. *Tears of Steel* (12 minutes, official subtitles): 158 shots, an in-depth review of 4:48 and three vertical shorts were rendered, plus a quick script. *Morevna* episode 3 (10 minutes, no subtitles): speech recognition took 90 seconds and got most lines right, and a quick review was rendered. Frames and scripts were checked by eye against the films; nobody has judged the sound by ear. Full-length films, 24-minute episodes, series and films in other languages have not been tried |
 | Vertical video, short clips | The second Oz video was vertical, and short clips of about 30 seconds were cut from all three. Layout checked frame by frame. Whether they hold viewers is unknown |
 | Webtoons, two-page spreads, PDF comics | One long strip put together from manga panels ran all the way to a 68-second vertical video: 36 panels, none missed or cut through. No openly licensed webtoon was found to test with. Spreads and PDF comics: automated tests only |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
@@ -223,7 +245,7 @@ AI makes mistakes. Check the script against the novel before you publish.
 
 ## Privacy and copyright
 
-- Projects stay in the `data` folder on your computer. The novel's text and small copies of the art go to the AI you choose, scene descriptions and reference art go to the image service, and narration goes to the voice service. With `kaggle`, these are uploaded privately to your own Kaggle account and deleted once the pictures are back.
+- Projects stay in the `data` folder on your computer. The novel's text and small copies of the art go to the AI you choose (for films, the dialogue and one frame per shot), scene descriptions and reference art go to the image service, and narration goes to the voice service. With `kaggle`, these are uploaded privately to your own Kaggle account and deleted once the pictures are back.
 - YouTube does not monetize videos that [only read other people's work](https://support.google.com/youtube/answer/1311392), even with permission. The project page reminds you before you publish.
 - Use novels and art you have the right to use. Full mode reproduces the entire text, so publishing it needs the author's permission. NovelReel does not download novels from websites.
 - Say so when a video uses AI images and voices; platforms may require it. The generated description already mentions it.
@@ -240,6 +262,7 @@ uv run python -m pytest
 | [book.py](novelreel/book.py) | Reads novel files, chapters and embedded art |
 | [story.py](novelreel/story.py) | Character sheet, scripts and scenes |
 | [comic.py](novelreel/comic.py), [detect.py](novelreel/detect.py) | Manga pages, panels and what happens in them |
+| [film.py](novelreel/film.py), [hearing.py](novelreel/hearing.py) | Film shots, dialogue and clips |
 | [images.py](novelreel/images.py) | Reference pictures, prompts and image services |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Voice, subtitles and video |
 | [sound.py](novelreel/sound.py) | Generated music and ambience |

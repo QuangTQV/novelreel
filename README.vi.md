@@ -2,7 +2,7 @@
 
 [English](README.md) | **Tiếng Việt**
 
-**Biến light novel, web novel, manga thành video có giọng đọc.**
+**Biến light novel, web novel, manga thành video có giọng đọc, phim và anime thành video review.**
 
 NovelReel đọc truyện, lập hồ sơ nhân vật, chia cảnh rồi vẽ tranh cho từng cảnh, lấy tranh gốc của truyện làm mẫu để nhân vật giữ đúng ngoại hình. Sau đó nó thêm giọng đọc, phụ đề, chuyển động chậm và chuyển cảnh mượt.
 
@@ -37,6 +37,24 @@ python -m novelreel make webtoon.pdf --manga --direction down --vertical
 Xưng hô được ghi theo từng cặp nhân vật và đổi được từ một chương nhất định. Sửa ở mục **Nhân vật**, mỗi dòng một chiều: `12: Nam -> Lan: anh / em`. Tiểu thuyết cũng dùng được.
 
 NovelReel không tải truyện từ trang web. Chiếu nhiều khung truyện dễ bị khiếu nại bản quyền kể cả khi là review, nên hãy dùng truyện bạn có quyền dùng.
+
+## Phim và anime
+
+Đưa vào file MP4, MKV, MOV, WEBM hoặc AVI, NovelReel làm bản review kĩ hoặc review nhanh từ **những đoạn ngắn cắt trong chính bộ phim**. Không có chế độ đầy đủ, vì như vậy là chiếu lại phim.
+
+1. Phim được tách thành từng cảnh quay. Lời thoại lấy từ file phụ đề bạn đưa vào (SRT, ASS, VTT), không có thì lấy phụ đề chữ nằm trong phim, không có nữa thì máy tự nghe (tải khoảng 2 GB ở lần đầu cần tới).
+2. AI xem mỗi cảnh quay một hình kèm lời thoại, ghi lại ai làm gì, nói gì, và bỏ qua logo, danh sách ghi công.
+3. AI viết lời bình, chọn cảnh quay để chiếu, và chọn vài câu thoại gốc đáng nghe. Bạn sửa được cả ba ở từng cảnh.
+4. Cảnh quay hiện ra đúng lúc giọng đọc nhắc tới nó. Không đoạn nào chiếu liền quá 7 giây. Tiếng phim để nhỏ dưới lời kể (`FILM_SOUND`, mặc định 15%, 0 là tắt) và to rõ trở lại ở những câu thoại được chọn, có phụ đề dịch.
+
+Mặc định review kĩ dài tối đa 40% phim, review nhanh 20%. Phim nhiều tập thì chọn tập trước ở ô **Tiếp theo của** để giữ nhân vật, xưng hô và mạch chuyện.
+
+```bash
+python -m novelreel make phim.mkv --mode deep
+python -m novelreel make tap2.mp4 --mode quick --subs tap2.srt --after MÃ_DỰ_ÁN
+```
+
+**Bản quyền.** Các nền tảng tự quét cả hình lẫn tiếng, nên video review vẫn có thể bị chặn hoặc mất tiền. Lời bình của riêng bạn giúp ích khi khiếu nại nhưng không bảo đảm. NovelReel không tải phim và không có mẹo né quét.
 
 ## Cách hoạt động
 
@@ -178,10 +196,12 @@ python -m novelreel next MÃ_DỰ_ÁN --to 20
 python -m novelreel make tap2.epub --after MÃ_DỰ_ÁN
 ```
 
+**Khi nguồn vẽ hết lượt trong ngày**, NovelReel chuyển sang nguồn kế tiếp trong `IMAGE_FALLBACK` đã có khóa. Mặc định chỉ gồm nguồn miễn phí, nên nó không tự tiêu tiền của bạn. Không còn nguồn nào thì **Làm hết các bước** mượn tranh gốc, vẫn dựng xong video và đánh dấu cảnh cần vẽ lại sau.
+
 **Khi nguồn vẽ từ chối một cảnh**, NovelReel tả lại nhẹ hơn rồi thử thêm một lần, vẫn không được thì tạm dùng tranh gốc hợp nhất và ghi rõ ở cảnh đó.
 
 **Cắt video ngắn từ video dài**
-- Có kịch bản rồi thì bấm **Cắt video ngắn**. AI chọn một đến ba đoạn cuốn nhất, viết câu mở đầu cho biết ai đang gặp chuyện gì, rồi dựng mỗi đoạn thành video dọc dưới một phút.
+- Có kịch bản rồi thì bấm **Cắt video ngắn**. AI chọn một đến ba đoạn cuốn nhất, viết câu mở đầu cho biết ai đang gặp chuyện gì, đối chiếu câu đó với truyện để không gây hiểu lầm, rồi dựng mỗi đoạn thành video dọc dưới một phút.
 
 ```bash
 python -m novelreel shorts MÃ_DỰ_ÁN
@@ -206,6 +226,7 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | Truyện tranh | Chạy thật bằng Claude với hai tập webcomic mở Pepper&Carrot (16 trang, 64 khung, đọc trái sang phải): nhận đúng khung, người nói và trang ghi công; video review kĩ gần 4 phút làm hết 11 phút, quá nửa là chờ giọng miễn phí và dựng hình. Sau đó với 26 trang đen trắng, đọc phải sang trái của *Give My Regards to Black Jack* (SHUHO SATO): đọc đủ 131 khung, video review gần 4 phút làm hết chưa tới 10 phút |
 | Tách khung | 40 trang của bộ đó: đúng khung và đúng thứ tự cả 40 trang, kiểm tra bằng mắt; bản cũ chỉ đúng 10. Rãnh nghiêng, khung nhỏ lồng trong khung lớn và cột so le vẫn có thể sai |
 | Kể tiếp ở video thứ hai | Viết kịch bản thật bằng Claude cho 14 trang tiếp theo của bộ đó: giữ đúng tên, xưng hô và chuyện cũ. Không có video đầu thì nhân vật chính không có tên và xưng hô khác đi. Sau đó làm ba video nối tiếp từ chương 1 đến 9 của *The Wonderful Wizard of Oz*, mỗi video khoảng một phút: giữ được nhân vật, xưng hô và chuyện cũ. Tên mới và cách đọc ghi ở video thứ hai đã sang đủ hai video kia |
+| Phim và anime | Chạy thật bằng Claude với hai phim giấy phép mở. *Tears of Steel* (12 phút, có phụ đề chính thức): 158 cảnh quay, đã dựng review kĩ 4 phút 48 giây và ba video ngắn khổ dọc, thêm một kịch bản review nhanh. *Morevna* tập 3 (10 phút, không có phụ đề): máy nghe hết 90 giây, đúng phần lớn lời thoại, đã dựng review nhanh. Đã đối chiếu khung hình và kịch bản với phim bằng mắt, chưa đánh giá âm thanh bằng tai. Chưa thử phim dài, tập 24 phút, phim nhiều tập và phim nói tiếng khác |
 | Video dọc, video ngắn | Video *Oz* thứ hai làm khổ dọc, và đã cắt video ngắn dài khoảng 30 giây từ cả ba video. Đã xem bố cục từng khung hình; chưa biết có giữ được người xem không |
 | Webtoon, trang đôi, PDF truyện tranh | Một dải dài ghép từ khung manga đã chạy trọn thành video dọc 68 giây: 36 khung, không sót và không bị cắt ngang. Chưa tìm được webtoon có giấy phép mở để thử. Trang đôi và PDF: mới qua test tự động |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
@@ -217,7 +238,7 @@ AI có thể kể sai. Hãy đối chiếu kịch bản với truyện trước 
 
 ## Quyền riêng tư và bản quyền
 
-- Dự án nằm trong thư mục `data` trên máy bạn. Chữ trong truyện và bản thu nhỏ của tranh gốc được gửi tới AI bạn chọn, mô tả cảnh và tranh mẫu tới nguồn vẽ tranh, lời đọc tới dịch vụ giọng. Với `kaggle`, các thứ này được tải lên tài khoản Kaggle của bạn ở chế độ riêng tư rồi xóa sau khi lấy tranh.
+- Dự án nằm trong thư mục `data` trên máy bạn. Chữ trong truyện và bản thu nhỏ của tranh gốc (với phim là lời thoại và mỗi cảnh quay một hình) được gửi tới AI bạn chọn, mô tả cảnh và tranh mẫu tới nguồn vẽ tranh, lời đọc tới dịch vụ giọng. Với `kaggle`, các thứ này được tải lên tài khoản Kaggle của bạn ở chế độ riêng tư rồi xóa sau khi lấy tranh.
 - YouTube không cho kiếm tiền từ video [chỉ đọc lại nội dung của người khác](https://support.google.com/youtube/answer/1311392), kể cả khi được phép. Trang dự án sẽ nhắc trước khi bạn đăng.
 - Chỉ dùng truyện và tranh bạn có quyền dùng. Chế độ đầy đủ đọc lại toàn bộ tác phẩm nên muốn đăng thì cần tác giả cho phép. NovelReel không tải truyện từ trang web.
 - Hãy ghi rõ khi video dùng tranh và giọng AI, vì nền tảng có thể yêu cầu. File mô tả tạo ra đã có sẵn câu này.
@@ -234,6 +255,7 @@ uv run python -m pytest
 | [book.py](novelreel/book.py) | Đọc file truyện, chương và tranh có sẵn |
 | [story.py](novelreel/story.py) | Hồ sơ nhân vật, kịch bản, chia cảnh |
 | [comic.py](novelreel/comic.py), [detect.py](novelreel/detect.py) | Trang truyện tranh, tách khung, đọc khung |
+| [film.py](novelreel/film.py), [hearing.py](novelreel/hearing.py) | Cảnh quay, lời thoại, đoạn phim |
 | [images.py](novelreel/images.py) | Tranh mẫu, lời nhắc và nguồn vẽ tranh |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Giọng, phụ đề, video |
 | [sound.py](novelreel/sound.py) | Nhạc và âm thanh nền tự tạo |

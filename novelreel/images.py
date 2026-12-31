@@ -168,12 +168,23 @@ SOURCES = {"agnes": agnes, "cloudflare": cloudflare, "fal": fal, "gemini": gemin
 KEYS = {"agnes": "AGNES_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN", "fal": "FAL_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY", "kaggle": "KAGGLE_API_TOKEN", "local": "LOCAL_IMAGE_URL"}
 
 
+FREE = "cloudflare,agnes,local"  # tự chuyển sang được mà không tốn tiền. Kaggle cấm dùng thương mại nên không tự chọn
+SPENT: dict[str, str] = {}  # nguồn từ chối vẽ -> ngày (UTC) bị từ chối; hạn mức miễn phí tính theo ngày UTC
+
+
+def spent(name: str) -> bool:
+    return SPENT.get(name) == time.strftime("%Y-%m-%d", time.gmtime())
+
+
 def source() -> str:
-    """Nguồn đã chọn, hoặc nguồn đầu tiên đã có khóa. Rỗng nếu chưa có."""
+    """Nguồn đã chọn, hoặc nguồn đầu tiên đã có khóa. Nguồn đó hết lượt thì sang nguồn dự phòng có khóa. Rỗng nếu chưa có."""
     chosen = config.get("IMAGE_SOURCE")
-    if chosen in KEYS:
+    if chosen not in KEYS:
+        chosen = next((name for name, key in KEYS.items() if config.get(key)), "")
+    if not spent(chosen):
         return chosen
-    return next((name for name, key in KEYS.items() if config.get(key)), "")
+    others = [n.strip() for n in config.get("IMAGE_FALLBACK", FREE).split(",")]
+    return next((n for n in others if n in SOURCES and config.get(KEYS[n]) and not spent(n)), chosen)
 
 
 def most() -> int:
@@ -186,7 +197,7 @@ def most() -> int:
 
 def cost(data: dict) -> dict:
     """Số tranh còn phải vẽ và tiền ước tính (chỉ fal có bảng giá rõ: FLUX.2 tính 0,011 USD mỗi megapixel kể cả tranh mẫu, FLUX 3 Klein 0,011 USD mỗi tranh)."""
-    left = [] if data.get("manga") else [s for s in data["scenes"] if not s["picture"] and not s["original"]]
+    left = [] if data.get("manga") else [s for s in data["scenes"] if undrawn(s)]
     usd = None
     if source() == "fal" and config.get("FAL_MODEL", FAL) == FAL:
         usd = round(sum(0.011 * (1.33 + len(references(data, s)[0])) for s in left), 2)
@@ -310,7 +321,35 @@ def paint(key: str, prompt: str, art: list[dict], tall: bool | None = None) -> b
         raise NotReady("Chưa có nguồn vẽ tranh. Vào Cài đặt để dán khóa, hoặc tự đưa ảnh vào từng cảnh")
     data = project.load(key)
     refs = [sample(key, a) for a in art]
-    return checked(SOURCES[name](prompt, refs, data["shape"] == "tall" if tall is None else tall))
+    try:
+        return checked(SOURCES[name](prompt, refs, data["shape"] == "tall" if tall is None else tall))
+    except NotReady:
+        SPENT[name] = time.strftime("%Y-%m-%d", time.gmtime())
+        if spent(source()):
+            raise
+        log.warning("Nguồn vẽ %s không dùng được, chuyển sang %s", name, source())
+        return paint(key, prompt, art, tall)
+
+
+def undrawn(scene: dict) -> bool:
+    """Cảnh còn phải vẽ, kể cả cảnh đang mượn tạm tranh gốc."""
+    return not scene["picture"] and (not scene["original"] or bool(scene.get("borrowed")))
+
+
+def borrow(key: str, why: str) -> int:
+    """Hết lượt vẽ: mượn tranh gốc cho các cảnh còn thiếu để vẫn ra được video. Trả về số cảnh phải vẽ lại sau."""
+    data = project.load(key)
+    left = [s["id"] for s in data["scenes"] if not s["picture"] and not s["original"]]
+    if left:
+        reuse(key, left)
+
+    def change(p):
+        for s in p["scenes"]:
+            if s["id"] in left:
+                s.update(borrowed=True, error=f"Đang tạm dùng tranh gốc vì chưa vẽ được: {why}"[:300])
+
+    project.edit(key, change)
+    return sum(bool(s.get("borrowed")) for s in project.load(key)["scenes"])
 
 
 def keep(key: str, number: int, picture: bytes) -> None:
@@ -326,6 +365,7 @@ def keep(key: str, number: int, picture: bytes) -> None:
         old.append(scene["picture"])
         (base / name).write_bytes(picture)
         scene.update(picture=name, original=0, error="")
+        scene.pop("borrowed", None)
 
     project.edit(key, change)
     if old[0]:
@@ -335,7 +375,7 @@ def keep(key: str, number: int, picture: bytes) -> None:
 def unseen(data: dict) -> list[tuple[dict, str, list[dict]]]:
     """[(nhân vật, lời nhắc, tranh gửi kèm)] cho người xuất hiện nhiều lần mà chưa có tranh mẫu toàn thân: vẽ trước rồi dùng làm mẫu cho mọi cảnh.
     Người có tranh gốc thì vẽ lại theo tranh gốc, người chưa có thì vẽ theo lời tả."""
-    waiting = [s for s in data["scenes"] if not s["picture"] and not s["original"]]
+    waiting = [s for s in data["scenes"] if undrawn(s)]
     style = next((a for a in data["art"] if not a.get("text") and not a.get("made")), None)
     out = []
     for person in data["people"]:
@@ -414,7 +454,8 @@ CHECKING = """Bạn kiểm tra tranh minh họa vừa vẽ cho video kể truy�
 Trả về JSON: {"bad": [{"n": số tranh, "why": "lỗi gì, tiếng Việt, một câu ngắn", "fix": "chỉ dẫn vẽ lại bằng tiếng Anh, tả điều PHẢI có, một câu"}]}; tranh ổn thì không ghi, không có lỗi thì để [].
 Với từng tranh, hãy đếm số nhân vật thấy rõ rồi so với danh sách, và so từng người với ảnh mẫu của họ nếu có (ảnh mẫu nằm sau các tranh, không phải tranh cần kiểm tra).
 Chỉ báo lỗi người xem sẽ thấy ngay: có người lạ đứng cạnh nhân vật chính mà nội dung không nhắc, thiếu nhân vật chính, một nhân vật xuất hiện hai lần, hai nhân vật bị vẽ giống hệt nhau, người chỉ còn bóng đen hoặc thiếu đầu, thừa tay chân, mặt méo,
-sai hẳn con vật hoặc giới tính, có chữ hay vết gấp giữa tranh, sai hẳn trang phục hoặc kiểu tóc so với ảnh mẫu, nền để trắng trống, bị chia thành nhiều khung, tranh trái hẳn nội dung. Khác biệt nhỏ về màu, góc nhìn, đồ vật, biểu cảm thì bỏ qua."""
+sai hẳn con vật hoặc giới tính, có chữ hay vết gấp giữa tranh, sai hẳn trang phục hoặc kiểu tóc so với ảnh mẫu, nền để trắng trống, bị chia thành nhiều khung, tranh trái hẳn nội dung. Khác biệt nhỏ về màu, góc nhìn, đồ vật, biểu cảm thì bỏ qua.
+Nhân vật không có ảnh mẫu thì so với ngoại hình ghi kèm: vẽ sai chất liệu cơ thể (người bằng thiếc mà thành người gỗ), sai loài, giới tính, lứa tuổi hoặc thiếu hẳn đặc điểm nhận dạng chính là lỗi, và "fix" phải tả lại đặc điểm đúng đó."""
 
 
 def review(key: str, numbers: list[int]) -> dict[int, dict]:
@@ -424,7 +465,7 @@ def review(key: str, numbers: list[int]) -> dict[int, dict]:
     scenes = [s for s in data["scenes"] if s["id"] in numbers and s["picture"]]
 
     def look(batch: list[dict]) -> None:
-        listing = "\n".join(f"Tranh {n}: {s['image']}\n" + "".join(f"  {name}: {(look_at(people.get(name, {}), s.get('at') or s['chapter']))[:260]}\n" for name in s["people"]) for n, s in enumerate(batch, 1))
+        listing = "\n".join(f"Tranh {n}: {s['image']}\n" + "".join(f"  {name}: {(look_at(people.get(name, {}), s.get('at') or s['chapter']))[:400]}{'' if people.get(name, {}).get('art') else ' (không có ảnh mẫu)'}\n" for name in s["people"]) for n, s in enumerate(batch, 1))
         art = {a["id"]: a for a in data["art"]}
         known = [(name, art[people[name]["art"]]) for name in dict.fromkeys(n for s in batch for n in s["people"]) if people.get(name, {}).get("art") in art][:6]
         listing += "".join(f"\nẢnh {len(batch) + n} là ảnh mẫu của {name}" for n, (name, _) in enumerate(known, 1))
@@ -534,7 +575,7 @@ def plan(key: str, only: list[int] | None, cast_only: bool = False) -> tuple[lis
         data["art"].append({"id": -n, "file": f"p{n}.jpg", "who": [person["name"]], "later": True, "about": "", "solo": True})
         person.update(origin=person.get("art"), art=-n)
     for s in [] if cast_only else data["scenes"]:
-        if s["id"] in only if only is not None else not s["picture"] and not s["original"]:
+        if s["id"] in only if only is not None else undrawn(s):
             art, notes = references(data, s)
             items.append({"name": f"s{s['id']}.jpg", "prompt": describe(data, s, notes), "refs": refs(art), **size})
     return items, files, people
@@ -582,14 +623,21 @@ def draw(key: str, only: list[int] | None = None) -> int:
         raise NotReady("Chưa có nguồn vẽ tranh. Vào Cài đặt để dán khóa, hoặc tự đưa ảnh vào từng cảnh")
     if source() == "kaggle":
         before = {s["id"]: s["picture"] for s in project.load(key)["scenes"]}
-        failed = batch(key, only)
+        try:
+            failed = batch(key, only)
+        except NotReady:
+            SPENT["kaggle"] = time.strftime("%Y-%m-%d", time.gmtime())
+            if spent(source()):
+                raise
+            log.warning("Kaggle không dùng được, chuyển sang %s", source())
+            return draw(key, only)
         if only is None:
             polish(key, [s["id"] for s in project.load(key)["scenes"] if s["picture"] and s["picture"] != before.get(s["id"])])
         return failed
     if only is None:
         portraits(key)
     data = project.load(key)
-    todo = [s for s in data["scenes"] if (s["id"] in only if only is not None else not s["picture"] and not s["original"])]
+    todo = [s for s in data["scenes"] if (s["id"] in only if only is not None else undrawn(s))]
     done, failed, refused, blocked = [], [], [], []
 
     def one(scene: dict) -> None:

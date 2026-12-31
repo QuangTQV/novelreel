@@ -3,7 +3,7 @@ import logging
 import sys
 from pathlib import Path
 
-from . import config, images, llm, project, render, shorts, story
+from . import config, film, images, llm, project, render, shorts, story
 
 
 def main() -> int:
@@ -11,7 +11,7 @@ def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         if stream and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(prog="novelreel", description="Biến light novel, web novel thành video có tranh và giọng đọc")
+    parser = argparse.ArgumentParser(prog="novelreel", description="Biến light novel, web novel, manga, phim thành video có giọng đọc")
     commands = parser.add_subparsers(dest="command", required=True)
     web = commands.add_parser("web", help="mở giao diện")
     web.add_argument("--port", type=int, default=8777)
@@ -32,6 +32,7 @@ def main() -> int:
     make.add_argument("--voice", default="")
     make.add_argument("--manga", action="store_true", help="truyện tranh trong file PDF, EPUB; CBZ, ZIP và thư mục ảnh thì tự nhận")
     make.add_argument("--direction", choices=("rtl", "ltr", "down"), default="rtl", help="chiều đọc truyện tranh: manga rtl, comic ltr, webtoon down")
+    make.add_argument("--subs", type=Path, help="phim: file phụ đề .srt, .ass, .vtt; bỏ trống thì dùng phụ đề trong phim hoặc tự nghe")
     make.add_argument("--no-draw", action="store_true", help="không vẽ, chỉ dùng tranh gốc")
     make.add_argument("--after", default="", metavar="KEY", help="kể tiếp một dự án đã làm: giữ nhân vật, xưng hô, tranh mẫu, mạch chuyện")
     more = commands.add_parser("next", help="làm video cho các chương kế tiếp của một dự án")
@@ -70,6 +71,8 @@ def main() -> int:
             for path in sorted(args.art.iterdir()) if args.art else []:
                 if path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     project.add_art(key, path.read_bytes(), path.name)
+            if args.subs:
+                film.add_subs(key, args.subs.name, args.subs.read_bytes())
             print(f"Dự án: {key}")
         elif args.command == "next":
             key = project.follow(args.key)
@@ -87,7 +90,9 @@ def main() -> int:
         elif args.no_draw:
             story.reuse(key)
         else:
-            images.draw(key)
+            from . import web as site
+
+            print(site.finish(key))
         print(render.render(key))
         return 0
     except (RuntimeError, ValueError, OSError) as error:

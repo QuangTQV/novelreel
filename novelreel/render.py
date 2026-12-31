@@ -17,7 +17,7 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from . import comic, config, depth, effects, images, project, stop, story, tts, vieneu
+from . import comic, config, depth, effects, film, images, project, stop, story, tts, vieneu
 from . import sound as soundscape
 
 log = logging.getLogger("novelreel.render")
@@ -409,8 +409,11 @@ def timeline(key: str, data: dict) -> tuple[list[dict], float]:
         after = data["scenes"][n + 1] if n + 1 < len(data["scenes"]) else None
         pause = CHAPTER_PAUSE if after is None or chapter_of(data, after) != chapter_of(data, scene) else PAUSE
         said = seconds_of(path)
-        length = round((said + pause) * FPS) / FPS
-        out.append({"scene": scene, "audio": path, "start": clock, "said": said, "length": length, "words": json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))})
+        quote = film.quoted(data, scene["quote"]) if scene.get("quote") else None  # đọc xong thì nghe một câu thoại gốc của phim
+        at = round((said + 0.25) * FPS) / FPS
+        length = round((at + quote["length"] if quote else said) * FPS + pause * FPS) / FPS
+        out.append({"scene": scene, "audio": path, "start": clock, "said": said, "length": length, "words": json.loads(path.with_suffix(".json").read_text(encoding="utf-8")),
+                    "quote": {**quote, "at": at} if quote else None})
         clock += length
     return out, clock
 
@@ -442,6 +445,45 @@ def panels(key: str, data: dict, plan: list[dict], first: Path, size: tuple[int,
     return soften(shots)
 
 
+def clips(key: str, data: dict, plan: list[dict], first: Path, size: tuple[int, int]) -> list[film.Clip]:
+    """Các đoạn phim theo lời đọc. Đoạn nào cũng ngắn: lời dài hơn hình thì chuyển sang cảnh quay kế tiếp."""
+    out: list[film.Clip] = []
+    source, info = film.path_of(key, data), data["film"]
+    order = [p for p in data["panels"] if not p["skip"]]
+    known = {p["id"]: p for p in data["panels"]}
+    planned = {n for s in data["scenes"] for n in (*s.get("panels", []), s.get("quote"))}
+
+    def add(panel: dict, start: float, end: float, src: float | None = None) -> None:
+        before = out[-1] if out else None
+        at = film.begin_at(panel, end - start, before, info["duration"]) if src is None else src
+        clip = film.Clip(source, size, start, end, at, panel, comic.path_of(key, data, panel["id"]) or first, info["width"] / info["height"], FPS)
+        clip.quote = src is not None
+        out.append(clip)
+
+    for item in plan:
+        scene, quote = item["scene"], item["quote"]
+        room = quote["at"] if quote else item["length"]
+        found = [(n, known[n]) for n in scene.get("panels", []) if n in known]
+        found = thin(found, max(1, int(room / 1.6))) or [(0, out[-1].panel if out else order[0])]
+        times = moments(scene["voice"], item["words"], room, [(scene.get("cues") or {}).get(str(n), "") for n, _ in found]) + [room]
+        fresh = len(out)
+        for (_, panel), a, b in zip(found, times, times[1:]):
+            count = max(1, -int(-(b - a) // film.EXCERPT))
+            for n in range(count):  # cắt theo khung hình để không hở
+                start, end = (item["start"] + round((a + (b - a) * k / count) * FPS) / FPS for k in (n, n + 1))
+                if n:
+                    after = [p for p in order if p["id"] > panel["id"] and p["id"] not in planned]
+                    panel = after[0] if after else panel
+                    planned.add(panel["id"])
+                if end > start:
+                    add(panel, start, end)
+        if fresh and len(out) > fresh and scene.get("mood") != "tense":
+            out[fresh].fade = 0.25
+        if quote:
+            add(known[quote["panel"]], item["start"] + room, item["start"] + item["length"], quote["src"])
+    return soften(out)
+
+
 def music() -> Path | None:
     found = sorted((config.ROOT / "assets" / "music").glob("*.mp3"))
     return random.choice(found) if found and config.get("MUSIC", "1") != "0" else None
@@ -459,7 +501,7 @@ def about(key: str, data: dict, plan: list[dict]) -> str:
             marks.append((start, titles.get(chapter, "")))
             last = chapter
     marks = [f"{_clock(start, '.')[:8]} {title}" for start, title in marks]
-    return "\n".join([project.named(data), "", f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. Hình ảnh thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
+    return "\n".join([project.named(data), "", f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. {'Trích đoạn phim' if data.get('film') else 'Hình ảnh'} thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
 
 
 def thumbnail(data: dict, picture: Path, out: Path) -> None:
@@ -528,7 +570,8 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
     size = project.SIZES[data["shape"]]
     plan, total = timeline(key, data)
     first = next(p for p in pictures if p)
-    shots: list = panels(key, data, plan, first, size) if data.get("manga") else []
+    movie = data.get("film")
+    shots: list = clips(key, data, plan, first, size) if movie else panels(key, data, plan, first, size) if data.get("manga") else []
     for item, picture in zip([] if data.get("manga") else plan, pictures):
         picture = picture or (shots[-1].path if shots else first)  # cảnh thiếu tranh thì giữ tranh trước
         aim = item["scene"].get("aim") or {}
@@ -543,6 +586,9 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
     last = None
     for item in plan:
         lines += [(t, round(a + item["start"], 3), round(b + item["start"], 3)) for t, a, b in captions(item["scene"]["voice"], item["words"], item["said"] + 0.15, room)]
+        if quote := item["quote"]:
+            begin, step = item["start"] + quote["at"], quote["length"]
+            lines += [(t, round(a + begin, 3), round(b + begin, 3)) for t, a, b in captions(quote["text"], [], step, room)] if quote["text"] else []
         if (chapter := chapter_of(data, item["scene"])) and chapter != last:
             last = chapter
             titles.append((named.get(last, ""), item["start"] + 0.2, item["start"] + min(4, item["length"])))
@@ -551,10 +597,13 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
     if not clip:
         (base / "video.srt").write_text(srt(lines), encoding="utf-8")
         (base / "description.txt").write_text(about(key, data, plan), encoding="utf-8")
-    (work / "text.ass").write_text(ass(lines if config.get("SUBTITLES", "1") != "0" else [], titles, size, bool(data.get("manga")), (title, total) if title else None), encoding="utf-8")
+    (work / "text.ass").write_text(ass(lines if config.get("SUBTITLES", "1") != "0" else [], titles, size, bool(data.get("manga")) and not movie, (title, total) if title else None), encoding="utf-8")
 
     def sound(item):
-        ffmpeg("-i", item["audio"], "-af", f"apad=whole_dur={item['length']:.5f}", "-t", f"{item['length']:.5f}", "-ar", "48000", "-ac", "1", work / f"{item['scene']['id']}.wav")
+        out = work / f"{item['scene']['id']}.wav"
+        ffmpeg("-i", item["audio"], "-af", f"apad=whole_dur={item['length']:.5f}", "-t", f"{item['length']:.5f}", "-ar", "48000", "-ac", "1", out)
+        if item["quote"]:
+            film.quote_sound(film.path_of(key, data), item["quote"], out)
 
     stop.each(sound, plan, 4)
     (work / "sounds.txt").write_text("".join(f"file '{i['scene']['id']}.wav'\n" for i in plan), encoding="utf-8")
@@ -563,6 +612,10 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
     own = config.get("MUSIC", "1") != "0" and not song
     nature = config.get("NATURE_SOUNDS", "1") != "0" and any(i["scene"].get("effect") in soundscape.NOISES for i in plan)
     layers = []  # (nguồn, độ to)
+    if movie and movie["audio"] and (loud := film.loudness()):
+        log.info("Đang lấy tiếng gốc của các đoạn phim")
+        film.soundtrack(film.path_of(key, data), shots, work, work / "film.wav")
+        layers.append((["-i", "film.wav"], loud))
     if song:
         layers.append((["-stream_loop", "-1", "-i", str(song.resolve())], 0.22))
     if own or nature:
@@ -597,6 +650,9 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
         process.kill()
         process.wait()
         raise
+    finally:
+        for shot in shots:
+            shot.ready = None  # đoạn phim còn giữ tiến trình giải mã
     if failed:
         raise RuntimeError("ffmpeg dựng video lỗi: " + (work / "ffmpeg.log").read_text(encoding="utf-8", errors="replace")[-300:])
     partial.replace(base / out)

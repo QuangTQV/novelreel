@@ -10,8 +10,8 @@ function overview() {
   const e = P.estimate, f = (name, label, node) => { node.name = name; return el("label", {}, label, node); };
   const form = el("div", {className: "panel"},
     f("mode", "Chế độ", el("select", {}, Object.entries(P.modes).map(([k, v]) => el("option", {value: k, selected: k === P.mode}, v)))),
-    f("first", "Từ chương", el("input", {type: "number", min: 1, max: P.chapters.length, value: P.first})),
-    f("last", `Đến chương (có ${P.chapters.length})`, el("input", {type: "number", min: 1, max: P.chapters.length, value: P.last})),
+    !P.film && f("first", "Từ chương", el("input", {type: "number", min: 1, max: P.chapters.length, value: P.first})),
+    !P.film && f("last", `Đến chương (có ${P.chapters.length})`, el("input", {type: "number", min: 1, max: P.chapters.length, value: P.last})),
     P.mode !== "full" && f("minutes", "Số phút (0 = tự chọn)", el("input", {type: "number", min: 0, step: .5, value: P.minutes})),
     f("shape", "Khổ video", el("select", {}, [["wide", "Ngang 16:9"], ["tall", "Dọc 9:16"]].map(([k, v]) => el("option", {value: k, selected: k === P.shape}, v)))),
     f("language", "Ngôn ngữ lời đọc", el("input", {value: P.language})),
@@ -22,9 +22,9 @@ function overview() {
       await new Audio(audio).play();
     })}, "Nghe thử giọng"),
     el("label", {className: "wide"}, "Cách đọc tên riêng, mỗi dòng một tên (phụ đề vẫn hiện tên gốc)", Object.assign(el("textarea", {rows: 2, value: P.says || "", placeholder: "Kirito = Ki ri tô"}), {name: "says"})),
-    P.manga ? f("direction", "Chiều đọc", el("select", {}, [["rtl", "Phải sang trái (manga)"], ["ltr", "Trái sang phải"], ["down", "Trên xuống (webtoon)"]].map(([k, v]) => el("option", {value: k, selected: k === P.direction}, v)))) : el("label", {className: "wide"}, "Nét vẽ (tiếng Anh, AI tự tả theo tranh gốc)", Object.assign(el("input", {value: P.style}), {name: "style"})),
+    P.film ? null : P.manga ? f("direction", "Chiều đọc", el("select", {}, [["rtl", "Phải sang trái (manga)"], ["ltr", "Trái sang phải"], ["down", "Trên xuống (webtoon)"]].map(([k, v]) => el("option", {value: k, selected: k === P.direction}, v)))) : el("label", {className: "wide"}, "Nét vẽ (tiếng Anh, AI tự tả theo tranh gốc)", Object.assign(el("input", {value: P.style}), {name: "style"})),
     P.mode !== "full" && f("spoil", "Kết truyện", el("select", {}, [["all", "Kể hết"], ["hint", "Chỉ gợi mở"], ["none", "Giấu hoàn toàn"]].map(([k, v]) => el("option", {value: k, selected: k === (P.spoil || "all")}, v)))),
-    P.manga && f("limit", "Số khung tối đa mỗi chương (0 = không giới hạn)", el("input", {type: "number", min: 0, max: 500, value: P.limit || 0, title: "Có tác dụng khi viết kịch bản"})),
+    P.manga && !P.film && f("limit", "Số khung tối đa mỗi chương (0 = không giới hạn)", el("input", {type: "number", min: 0, max: 500, value: P.limit || 0, title: "Có tác dụng khi viết kịch bản"})),
     f("rights", "Quyền dùng truyện", el("select", {}, [["", "Chưa chọn"], ...Object.entries(P.rightsNames)].map(([k, v]) => el("option", {value: k, selected: k === (P.rights || "")}, v)))),
     P.mode !== "full" && el("label", {className: "wide"}, "Nhận xét của bạn, AI sẽ đưa vào video", Object.assign(el("textarea", {rows: 2, value: P.opinion || ""}), {name: "opinion"})),
     (P.first > 1 || P.after) && el("label", {className: "wide"}, "Chuyện trước đó" + (P.after && !P.before ? " (AI sẽ tự ghi khi đọc truyện)" : ""), Object.assign(el("textarea", {rows: 4, value: P.before || ""}), {name: "before"})),
@@ -32,8 +32,8 @@ function overview() {
     el("datalist", {id: "voices"}, (voices?.voices || []).map(v => el("option", {value: v.name}, v.about || {Male: "nam", Female: "nữ"}[v.gender] || ""))),
     el("button", {onclick: ev => during(ev.target, async () => {
       const values = Object.fromEntries([...form.querySelectorAll("[name]")].map(i => [i.name, i.value]));
-      values.first = +values.first; values.last = +values.last; if ("minutes" in values) values.minutes = +values.minutes;
-      const lost = P.scenes.length && (values.mode !== P.mode || values.first !== P.first || values.last !== P.last || (P.manga && values.direction !== P.direction));
+      if (P.film) { values.first = P.first; values.last = P.last; } else { values.first = +values.first; values.last = +values.last; } if ("minutes" in values) values.minutes = +values.minutes;
+      const lost = P.scenes.length && (values.mode !== P.mode || values.first !== P.first || values.last !== P.last || (P.manga && !P.film && values.direction !== P.direction));
       if (lost && !confirm(P.manga ? "Đổi chế độ, chương hoặc chiều đọc sẽ bỏ kịch bản. Tiếp tục?" : "Đổi chế độ hoặc chương sẽ bỏ kịch bản và tranh đã vẽ. Tiếp tục?")) return;
       const {also} = await post("/save/" + P.key, values); voices = null; await loadVoices(); await refresh(); toast(saved(also));
     })}, "Lưu"));
@@ -41,6 +41,7 @@ function overview() {
   const done = P.scenes.length;
   return [el("h1", {}, P.title + (P.part ? ` - Phần ${P.part}` : "")),
     P.after && el("p", {className: "soft"}, "Kể tiếp ", el("a", {href: "/p/" + P.after.key}, "video trước"), ". Nhân vật, xưng hô và tranh mẫu được mang sang."),
+    P.film ? el("p", {className: "soft"}, `Phim ${Math.round(P.film.duration / 60)} phút, ${P.panels.length ? P.panels.length + " cảnh quay" : "chưa tách cảnh quay"}${P.heard ? `, lời thoại: ${P.heard === "file" ? "phụ đề bạn đưa vào" : P.heard}` : ""}. Video khoảng ${e.minutes} phút.`) :
     P.manga ? el("p", {className: "soft"}, `${P.pages} trang, ${P.panels.length ? P.panels.length + " khung" : "chưa tách khung"}. ` + (e.minutes ? `Video khoảng ${e.minutes} phút.` : "")) :
     el("p", {className: "soft"}, `${e.characters.toLocaleString("vi")} ký tự, AI đọc ${e.parts} lượt (đã đọc ${P.read}). Video khoảng ${e.minutes} phút, ${e.pictures} tranh.` +
       (done ? ` Còn phải vẽ ${e.left} tranh${e.left ? money : ""}.` : "") + (e.source ? ` Nguồn vẽ: ${e.source}.` : "")),
@@ -48,7 +49,7 @@ function overview() {
     P.missed?.length > 0 && el("details", {className: "warn"}, el("summary", {}, `Có thể còn thiếu ${P.missed.length} bước ngoặt`), el("ul", {}, P.missed.map(m => el("li", {}, m)))),
     P.advice.length > 0 && el("details", {className: "warn"}, el("summary", {}, "Trước khi đăng"), el("ul", {}, P.advice.map(m => el("li", {}, m)))),
     !P.manga && !e.source && el("p", {className: "bad"}, "Chưa có nguồn vẽ tranh. ", el("a", {href: "/settings"}, "Dán khóa trong Cài đặt"), ", hoặc tự đưa ảnh vào từng cảnh."),
-    el("p", {className: "row"}, go(P.manga ? "1. Tách khung, đọc truyện" : "1. Đọc truyện, xem tranh", "prepare"), done ? el("button", {onclick: ev => confirm("Bỏ kịch bản và tranh hiện tại để viết lại?") && run("again")(ev)}, "2. Viết lại kịch bản") : go("2. Viết kịch bản", "script"),
+    el("p", {className: "row"}, go(P.film ? "1. Tách cảnh, xem phim" : P.manga ? "1. Tách khung, đọc truyện" : "1. Đọc truyện, xem tranh", "prepare"), done ? el("button", {onclick: ev => confirm("Bỏ kịch bản và tranh hiện tại để viết lại?") && run("again")(ev)}, "2. Viết lại kịch bản") : go("2. Viết kịch bản", "script"),
       !P.manga && done > 0 && e.left > 0 && e.source && go("3a. Vẽ mẫu nhân vật để duyệt", "cast"), !P.manga && go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go(P.manga ? "3. Dựng video" : "4. Dựng video", "render"), go("Làm hết các bước", "all", true),
       P.more && el("button", {title: "Giữ nhân vật, xưng hô, tranh mẫu và mạch chuyện", onclick: ev => during(ev.target, async () => { location = "/p/" + (await post("/follow/" + P.key)).key; })}, `Làm video tiếp theo (từ chương ${P.last + 1})`)),
     e.left > 0 && el("details", {open: P.colab}, el("summary", {}, "Vẽ bằng Google Colab, tự bấm chạy"),
@@ -108,11 +109,16 @@ function people() {
 }
 
 function gallery() {
+  const what = P.film ? "cảnh quay" : "khung";
   if (P.manga) {
+    const subs = P.film && el("p", {}, "Phụ đề khác (làm lại từ đầu): ", el("input", {type: "file", accept: ".srt,.ass,.ssa,.vtt", onchange: async e => {
+      if (P.scenes.length && !confirm("Đổi phụ đề sẽ bỏ kịch bản hiện tại. Tiếp tục?")) return;
+      try { const {lines} = await post(`/subs/${P.key}?` + new URLSearchParams({name: e.target.files[0].name}), null, e.target.files[0]); toast(`Đã nhận ${lines} dòng thoại`); await refresh(); } catch (x) { toast(x.message, true); }
+    }}));
     const box = el("div", {className: "art"}), used = new Set(P.scenes.flatMap(s => s.panels || []));
     const all = el("details", {ontoggle: () => { if (all.open && !box.children.length) box.append(...P.panels.map(p => el("figure", {className: p.skip ? "off" : ""},
       el("img", {src: panelSrc(p), alt: p.see || "", loading: "lazy"}), `${p.id}${used.has(p.id) ? " ✓" : ""}. ${p.see || ""}${p.say ? " | " + p.say : ""}`))); }},
-      el("summary", {}, `Các khung truyện (${P.panels.length})`), el("p", {className: "note"}, "Dấu ✓ là khung đã có trong video, khung mờ là khung AI bỏ qua (quảng cáo, ghi công) hoặc không đọc được."), box);
+      el("summary", {}, P.film ? `Các cảnh quay (${P.panels.length})` : `Các khung truyện (${P.panels.length})`), subs, el("p", {className: "note"}, `Dấu ✓ là ${what} đã có trong video, ${what} mờ là chỗ AI bỏ qua (${P.film ? "logo, danh sách ghi công" : "quảng cáo, ghi công"}) hoặc không đọc được.`), box);
     return [all];
   }
   const add = el("input", {type: "file", accept: "image/*", multiple: true, onchange: async e => {
@@ -125,15 +131,15 @@ function gallery() {
 
 const panelSrc = p => `/file/${P.key}/panels/${p.file}`;
 function comicCard(s, n) {
-  const voice = el("textarea", {rows: 4, value: s.voice, "aria-label": "Lời đọc"}), list = el("input", {value: (s.panels || []).join(", "), "aria-label": "Số khung"});
-  const save = (more = {}) => post("/scene/" + P.key, {id: s.id, voice: voice.value, panels: list.value.split(/[^0-9]+/).filter(Boolean).map(Number), ...more});
+  const voice = el("textarea", {rows: 4, value: s.voice, "aria-label": "Lời đọc"}), list = el("input", {value: (s.panels || []).join(", "), "aria-label": "Số khung"}), quote = el("input", {type: "number", min: 0, value: s.quote || "", placeholder: "không", "aria-label": "Câu thoại gốc"});
+  const save = (more = {}) => post("/scene/" + P.key, {id: s.id, voice: voice.value, panels: list.value.split(/[^0-9]+/).filter(Boolean).map(Number), ...(P.film ? {quote: +quote.value} : {}), ...more});
   const act = (label, work) => el("button", {onclick: e => during(e.target, work)}, label);
   return el("div", {className: "scene", id: "s" + s.id},
     el("div", {className: "strip"}, (s.panels || []).map(id => P.panels.find(p => p.id === id)).filter(Boolean).map(p => el("figure", {}, el("img", {src: panelSrc(p), alt: p.see || "", title: p.see || "", loading: "lazy"}), `${p.id}`))),
     el("div", {}, el("b", {}, `Cảnh ${n + 1}`), s.chapter ? el("span", {className: "soft"}, " · " + (P.chapters[s.chapter - 1] || "")) : null,
       s.doubt && el("p", {className: "doubt"}, s.doubt, " ", act("Đã xem", async () => { await post("/scene/" + P.key, {id: s.id, fine: true}); await one(s.id); }),
         s.before && el("button", {title: s.before, onclick: e => during(e.target, async () => { await post("/scene/" + P.key, {id: s.id, undo: true}); await one(s.id); })}, "Lấy lại câu cũ")),
-      voice, el("label", {}, "Khung chiếu theo thứ tự (số ở mục Các khung truyện)", list),
+      voice, el("label", {}, P.film ? "Cảnh quay chiếu theo thứ tự (số ở mục Các cảnh quay)" : "Khung chiếu theo thứ tự (số ở mục Các khung truyện)", list), P.film && el("label", {}, "Đọc xong thì nghe câu thoại gốc của cảnh quay số", quote),
       el("div", {className: "row"}, act("Lưu", async () => { await save(); await one(s.id); toast("Đã lưu"); }),
         act("AI sửa lời", async () => { const request = prompt("Muốn sửa gì ở cảnh này?"); if (request === null) return; await save(); voice.value = (await post("/rewrite/" + P.key, {id: s.id, request})).voice; toast("Xem lại rồi bấm Lưu"); }),
         act("Tách đôi", async () => { await save({split: true}); await refresh(); }),

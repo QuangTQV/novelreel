@@ -553,7 +553,7 @@ def identify(key: str) -> None:
         people = "\n".join(f"- {p['name']}: {p.get('look', '')}. {p.get('role', '')}" for p in data["people"])
         step = max(1, -(-len(panels) // 80))  # chương dài thì xem đều, tối đa bốn tờ
         try:
-            reply = ask(IDENTIFYING, f"Truyện: {data['title']}\n\nNhân vật:\n{people}\n\nBản ghi:\n" + "\n".join(line_of(p) for p in panels), lambda d: (d["same"][:0], d["fix"][:0]), _sheets(base, panels[::step]))
+            reply = ask(IDENTIFYING.replace("truyện tranh", "phim").replace("khung", "cảnh quay") if data.get("film") else IDENTIFYING, f"Truyện: {data['title']}\n\nNhân vật:\n{people}\n\nBản ghi:\n" + "\n".join(line_of(p) for p in panels), lambda d: (d["same"][:0], d["fix"][:0]), _sheets(base, panels[::step]))
         except RuntimeError as error:
             log.warning("Chưa rà được nhân vật: %s", error)
             return

@@ -8,6 +8,7 @@ KEY, TEXT, SWITCH = "key", "text", "switch"
 GROUPS = [
     ("Vẽ tranh", [
         ("IMAGE_SOURCE", "Nguồn vẽ tranh", ("", "cloudflare", "agnes", "fal", "gemini", "openai", "kaggle", "local"), "", "cloudflare: miễn phí khoảng 45-65 tranh mỗi ngày. kaggle: GPU miễn phí theo lô. local: máy chủ vẽ tranh của bạn. Để trống thì dùng nguồn đầu tiên có khóa. Cả video chỉ dùng một nguồn cho đều nét"),
+        ("IMAGE_FALLBACK", "Nguồn vẽ dự phòng", TEXT, "cloudflare,agnes,local", "Nguồn đang dùng hết lượt thì tự sang nguồn có khóa trong danh sách này. Mặc định chỉ có nguồn miễn phí; ghi thêm fal, gemini hoặc openai nếu bạn chấp nhận tốn tiền"),
         ("CLOUDFLARE_ACCOUNT_ID", "Cloudflare: Account ID", TEXT, "", "Có trong trang Workers AI của dash.cloudflare.com, 32 ký tự"),
         ("CLOUDFLARE_API_TOKEN", "Cloudflare: token", KEY, "", "Tạo token với mẫu Workers AI. Gói miễn phí hết hạn mức thì chờ hôm sau, gói trả phí thì tính tiền thêm"),
         ("AGNES_API_KEY", "Agnes: khóa", KEY, "", "Được quảng cáo là miễn phí. Lấy ở platform.agnes-ai.com"),
@@ -49,6 +50,8 @@ GROUPS = [
         ("ELEVENLABS_VOICE_ID", "ElevenLabs: mã giọng", TEXT, "", ""),
         ("PANEL_MODEL", "Truyện tranh: model tìm khung", SWITCH, "1", "Cắt khung đúng hơn ở trang phức tạp và biết nhân vật đứng đâu. Lần đầu tải 132 MB. Tắt thì cắt theo khoảng trắng"),
         ("DEPTH", "Chiều sâu cho tranh", SWITCH, "1", "Nhân vật trôi nhẹ so với nền. Lần đầu tải model 99 MB. Tắt thì dựng nhanh hơn"),
+        ("FILM_SOUND", "Phim: tiếng gốc dưới lời kể (%)", TEXT, "15", "Từ 0 đến 100, tự nhỏ thêm khi đang đọc. 0 là tắt. Câu thoại gốc được chọn để nghe thì luôn to rõ"),
+        ("HEARING_MODEL", "Phim: model nghe lời thoại", ("", "large-v3-turbo", "small"), "large-v3-turbo", "Chỉ dùng khi phim không có phụ đề. small nhanh và nhẹ hơn nhưng nghe sai nhiều hơn"),
         ("SUBTITLES", "Gắn phụ đề vào hình", SWITCH, "1", "File .srt luôn được tạo"),
         ("MUSIC", "Nhạc nền", SWITCH, "1", "Lấy ngẫu nhiên một file .mp3 trong assets/music; không có thì tự tạo nhạc êm theo không khí từng cảnh"),
         ("NATURE_SOUNDS", "Tiếng mưa, gió, lửa", SWITCH, "1", "Theo hiệu ứng của từng cảnh"),
@@ -83,5 +86,10 @@ def save(values: dict) -> None:
                 raise ValueError(f"{label}: phải là số") from None
         if key == "LLM_CHAIN" and (wrong := [n.strip() for n in value.split(",") if n.strip() and n.strip() not in llm.PROVIDERS]):
             raise ValueError(f"Không có nguồn AI tên {', '.join(wrong)}")
+        if key == "IMAGE_FALLBACK" and (wrong := [n.strip() for n in value.split(",") if n.strip() and n.strip() not in ("cloudflare", "agnes", "fal", "gemini", "openai", "local")]):
+            raise ValueError(f"Không có nguồn vẽ dự phòng tên {', '.join(wrong)}")
         clean[key] = value
     config.save(clean)
+    from . import images
+
+    images.SPENT.clear()  # có thể vừa đổi khóa

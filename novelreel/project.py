@@ -88,14 +88,18 @@ def create(source: Path, title: str = "", mode: str = "quick", shape: str = "wid
            minutes: float = 0, first: int = 1, last: int = 0, notes: str = "", voice: str = "", spoil: str = "all", opinion: str = "", rights: str = "", manga: bool = False, direction: str = "rtl", after: str = "") -> str:
     if mode not in MODES or shape not in SIZES:
         raise ValueError("Chế độ hoặc khổ video không đúng")
-    from . import comic
+    from . import comic, film
 
     earlier = finished(after) if after else None
-    manga = manga or comic.is_comic(source)
+    movie = film.is_film(source)
+    if movie and mode not in film.MODES:
+        raise ValueError("Phim chỉ có review kĩ và review nhanh, không chiếu lại trọn phim")
+    manga = manga or movie or comic.is_comic(source)
     key = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
     base = home() / key
     try:
-        chapters, art, named = (comic.unpack(source, base / "pages"), [], "") if manga else book.read(source)
+        about = film.bring(source, base) if movie else None
+        chapters, art, named = ([{"title": " ".join((title or source.stem).split())[:120], "text": "", "pages": []}], [], "") if movie else (comic.unpack(source, base / "pages"), [], "") if manga else book.read(source)
         first = max(1, int(first or 1))
         last = min(int(last or 0) or (comic.default_last if manga else default_last)(chapters, first, mode), len(chapters))
         if first > last:
@@ -104,7 +108,7 @@ def create(source: Path, title: str = "", mode: str = "quick", shape: str = "wid
         shutil.rmtree(base, ignore_errors=True)
         raise
     name = " ".join((title or named or source.stem).split())[:120]
-    (base / "art").mkdir(parents=True)
+    (base / "art").mkdir(parents=True, exist_ok=True)
     (base / "pictures").mkdir()
     (base / "voice").mkdir()
     (base / "book.json").write_text(json.dumps(chapters, ensure_ascii=False), encoding="utf-8")
@@ -113,7 +117,8 @@ def create(source: Path, title: str = "", mode: str = "quick", shape: str = "wid
                  "spoil": spoil if spoil in ("all", "hint", "none") else "all", "opinion": opinion.strip()[:3000], "rights": rights if rights in RIGHTS else "",
                  "created": time.time(), "chapters": [c["title"] for c in chapters], "art": [], "people": [], "places": [], "style": "",
                  "summaries": {}, "events": [], "scenes": [],
-                 **({"manga": True, "direction": direction if direction in ("rtl", "ltr", "down") else "rtl", "panels": []} if manga else {})})
+                 **({"manga": True, "direction": direction if direction in ("rtl", "ltr", "down") else "rtl", "panels": []} if manga else {}),
+                 **({"film": about, "direction": "ltr"} if movie else {})})
     if earlier:
         edit(key, lambda p: inherit(p, after, earlier, False, key))
     for picture in art:
@@ -149,6 +154,8 @@ def follow(key: str) -> str:
     book_ = json.loads((folder(key) / "book.json").read_text(encoding="utf-8"))
     first = old["last"] + 1
     if first > len(book_):
+        if old.get("film"):
+            raise ValueError("Tập sau nằm ở file khác: hãy tạo dự án ở trang chủ và chọn “Tiếp theo của”")
         raise ValueError("Đã hết chương trong file này. Có file mới thì tạo dự án ở trang chủ và chọn “Tiếp theo của”")
     new = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
     base = home() / new
