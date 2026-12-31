@@ -29,3 +29,4 @@ details{margin:10px 0}summary{cursor:pointer;font-weight:600}
 @media(max-width:760px){.scene,.person{grid-template-columns:1fr}.person img,.person .none{width:100%}}
 .doubt,.warn{background:color-mix(in srgb,#f5b301 16%,var(--card));border-radius:8px;padding:8px 12px;margin:8px 0;font-size:14px}
 .people{margin:12px 0}
+.row select{width:auto}
