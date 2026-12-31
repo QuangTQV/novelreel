@@ -854,3 +854,21 @@ def test_guessed_looks_give_way_to_the_reference_art():
     assert "black dress" not in with_art and "green eyes" not in with_art
     assert "black dress" in images.describe(data, scene, ["shows only the art style to imitate"])
     assert "black dress" in images.describe(data, scene, ["shows the character Peppermint"])
+
+
+def test_epub_with_several_chapters_in_one_file(tmp_path):
+    chapters = "".join(f'<p><img alt="Chapter {n}" src="x.jpg"/></p><div><img alt="&quot;A" src="a.jpg"/></div><p>LICE went home {n}. {"Then she slept. " * 800}</p>' for n in ("I", "II", "III"))
+    opf = """<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>B</dc:title></metadata><manifest>
+<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="n" href="t.ncx" media-type="application/x-dtbncx+xml"/>
+</manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>"""
+    ncx = '''<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint><navLabel><text>[2]</text></navLabel><content src="a.xhtml#p2"/></navPoint></navMap></ncx>'''
+    path = tmp_path / "b.epub"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>')
+        z.writestr("c.opf", opf)
+        z.writestr("t.ncx", ncx)
+        z.writestr("a.xhtml", f"<html><body>{chapters}</body></html>")
+        z.writestr("b.xhtml", f"<html><body><h2>THE FULL PROJECT GUTENBERG LICENSE</h2><p>{'Terms. ' * 200}</p></body></html>")
+    found, _, _ = book.read(path)
+    assert [c["title"] for c in found] == ["Chapter I", "Chapter II", "Chapter III"]
+    assert found[1]["text"].startswith('"ALICE went home II.')

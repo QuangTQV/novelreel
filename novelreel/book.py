@@ -24,6 +24,11 @@ HEADING = re.compile(
     r"|第\s*[\d一二三四五六七八九十百千零〇两]+\s*[章話话回卷巻].{0,60}|제?\s*\d+\s*[화장].{0,60})\s*$", re.I)
 
 
+JUNK = re.compile(r"project gutenberg|transcriber.?s notes?", re.I)  # giấy phép, ghi chú của người số hóa: không phải truyện
+PAGE = re.compile(r"\s*\[[ivxlcdm\d]+\]\s*$", re.I)  # mục lục có khi ghi cả số trang: [12]
+LONG = 30000  # "chương" dài hơn mức này thì xem có phải nhiều chương gộp trong một file không
+
+
 class _Text(HTMLParser):
     BLOCKS = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "blockquote", "section", "hr"}
 
@@ -43,6 +48,11 @@ class _Text(HTMLParser):
         source = attrs.get("src") or attrs.get("xlink:href") if tag in ("img", "image") else None
         if source or (tag == "image" and (source := attrs.get("href"))):
             self.images.append(source)
+            alt = " ".join((attrs.get("alt") or "").split())
+            if len(alt) <= 40 and HEADING.match(alt):  # tên chương là một bức tranh
+                self.out.append(f"\n{alt}\n")
+            elif not self._skip and re.fullmatch(r"[\"“«]?[^\W\d_]", alt):  # chữ cái đầu chương được vẽ thành tranh
+                self.out.append("\x01" + alt)
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "head", "rt", "rp"):
@@ -69,7 +79,8 @@ def from_html(source: str) -> tuple[str, str, list[str]]:
     parser = _Text()
     parser.feed(source)
     parser.close()
-    return tidy("".join(parser.out)), " ".join(parser.heading.split()), parser.images
+    text = re.sub("\x01([\"“«]?\\w)\\s*(?=[^\\W\\d_])", r"\1", tidy("".join(parser.out))).replace("\x01", "")
+    return text, " ".join(parser.heading.split()), parser.images
 
 
 def decode(data: bytes) -> str:
@@ -169,19 +180,35 @@ def _epub(path: Path) -> tuple[list[dict], list[bytes], str]:
             text, heading, images = from_html(decode(z.read(name)))
             for image in images:
                 take(locate(image, posixpath.dirname(name)))
-            label = labels.get(name) or heading
             if not text:
                 continue
+            label = next((t for t in (labels.get(name), heading) if t and not (JUNK.search(t) and not JUNK.search(text[:300]))), "")
+            first = text.split("\n", 1)[0]
+            if not label and len(first) <= 110 and HEADING.match(first):
+                label = first
             if chapters and not label and len(text) < 100_000:  # một chương bị cắt thành nhiều file
                 chapters[-1]["text"] += "\n" + text
             else:
                 chapters.append({"title": label, "text": text})
     # Bỏ trang bìa, bản quyền, mục lục: quá ngắn so với chương thật.
+    chapters = [c for c in chapters if not JUNK.search(c["title"])] or chapters
     longest = max((len(c["text"]) for c in chapters), default=0)
     kept = [c for c in chapters if len(c["text"]) >= min(400, longest)]
     if len(kept) == 1 and not kept[0]["title"]:
         kept = split(kept[0]["text"])
+    kept = [part for c in kept for part in _several(c)]  # sau khi lọc, kẻo mất chương kết rất ngắn
     return kept, art, title.strip()
+
+
+def _several(chapter: dict) -> list[dict]:
+    """Một file EPUB có thể chứa nhiều chương mà mục lục không ghi."""
+    if len(chapter["text"]) > LONG:
+        inside = split(chapter["text"])
+        if sum(bool(HEADING.match(c["title"])) for c in inside) >= 3:
+            if inside[0]["title"] == "Mở đầu" and chapter["title"]:
+                inside[0]["title"] = chapter["title"]
+            return inside
+    return [chapter]
 
 
 def _contents(z: zipfile.ZipFile, items: dict, locate, names: set) -> dict[str, str]:
@@ -193,13 +220,15 @@ def _contents(z: zipfile.ZipFile, items: dict, locate, names: set) -> dict[str, 
             continue
         folder = posixpath.dirname(name)
         if "nav" in (item.get("properties") or "").split():
-            for href, label in re.findall(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', decode(z.read(name)), re.S | re.I):
-                out.setdefault(locate(href, folder), from_html(label)[0].replace("\n", " "))
+            page = re.sub(r"<nav\b[^>]*page-list.*?</nav>", "", decode(z.read(name)), flags=re.S | re.I)
+            for href, label in re.findall(r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S | re.I):
+                if not PAGE.match(label := from_html(label)[0].replace("\n", " ")):
+                    out.setdefault(locate(href, folder), label)
         elif (item.get("media-type") or "").endswith("dtbncx+xml"):
             for point in (e for e in ElementTree.fromstring(z.read(name)).iter() if e.tag.endswith("navPoint")):
                 label = next((e.text or "" for e in point.iter() if e.tag.endswith("}text")), "")
                 source = next((e.get("src") for e in point.iter() if e.tag.endswith("}content")), None)
-                if source:
+                if source and not PAGE.match(label):
                     out.setdefault(locate(source, folder), " ".join(label.split()))
     return out
 
@@ -241,7 +270,9 @@ def read(path: Path) -> tuple[list[dict], list[bytes], str]:
             text, title, _ = from_html(decode(path.read_bytes()))
             chapters, art = split(text), []
         elif kind in (".txt", ".md"):
-            chapters, art, title = split(decode(path.read_bytes())), [], ""
+            text = decode(path.read_bytes())
+            text = re.sub(r"\A.*?\*\*\* ?START OF TH[^\n]*\n|\*\*\* ?END OF TH.*\Z", "", text, flags=re.S) if "PROJECT GUTENBERG" in text.upper() else text
+            chapters, art, title = split(text), [], ""
         else:
             raise ValueError(f"Chưa đọc được file {kind or 'này'}. Dùng {', '.join(KINDS)}")
     except (zipfile.BadZipFile, KeyError, StopIteration, ElementTree.ParseError):
