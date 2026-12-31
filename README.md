@@ -149,7 +149,7 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Depth, close views, rain, snow, petals, embers | Rendered on real art and checked frame by frame |
 | Drawing on Kaggle | **Not yet run on the real Kaggle.** Tested with a simulated Kaggle tool |
 | Google and VieNeu voices | Tested with a fake server only |
-| Voice, subtitles, video | Run on Windows: a 115-second video rendered in 70 seconds on a 4-core i5-1135G7 |
+| Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
 | Web interface | Clicked through in Edge |
 | **Image services** | **Only tested against a fake server.** Requests follow each service's documentation, but no real picture has been generated yet |
 | Long novels, DOCX and PDF from real books, vertical video, translation | Automated tests only |

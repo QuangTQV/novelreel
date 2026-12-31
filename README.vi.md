@@ -142,7 +142,7 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | Vẽ bằng Kaggle | **Chưa chạy trên Kaggle thật.** Mới thử với công cụ Kaggle giả lập |
 | Giọng Google và VieNeu | Mới thử với máy chủ giả |
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
-| Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows: video 115 giây dựng trong 70 giây, máy i5-1135G7 4 nhân |
+| Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
 | Giao diện web | Đã bấm thử trong Edge |
 | **Nguồn vẽ tranh** | **Mới thử với máy chủ giả.** Yêu cầu viết theo tài liệu của từng dịch vụ, nhưng chưa vẽ tranh thật nào |
 | Truyện dài, DOCX và PDF từ sách thật, video dọc, dịch | Mới qua test tự động |
