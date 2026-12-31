@@ -824,6 +824,7 @@ def reuse(key: str, only: list[int] | None = None) -> None:
         times: dict[int, int] = {}
         for s in p["scenes"]:
             if s["id"] in waiting and not s["picture"] and not s["original"]:
+                s["error"] = ""
                 s["original"] = chosen.get(s["id"]) or min(art, key=lambda a: (-len(set(a["who"]) & set(s["people"])), times.get(a["id"], 0)))["id"]
             times[s["original"]] = times.get(s["original"], 0) + 1
 

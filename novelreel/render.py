@@ -230,6 +230,19 @@ class Shot:
             self.ready = np.asarray(picture.resize((round(picture.width * scale), round(picture.height * scale)), Image.LANCZOS))
             self.moves = ("in", "right", "out", "left", "up", "in", "down", "out")
 
+    def span(self, across: bool, room: float, view: float) -> tuple[float, float]:
+        """Góc khung nhìn được đi từ đâu tới đâu mà mặt nhân vật không ra ngoài."""
+        room = max(0.0, room)
+        if not self.faces or len(self.moves) == 2:  # tranh giữ trọn trên nền mờ thì tọa độ mặt không còn đúng
+            return 0.0, room
+        size = self.ready.shape[1 if across else 0]
+        first, last = self.faces[0 if across else 1] * size, self.faces[2 if across else 3] * size
+        low, high = max(0.0, last + 0.04 * view - view), min(room, first - 0.04 * view)
+        if low <= high:
+            return low, high
+        middle = min(room, max(0.0, (first + last - view) / 2))
+        return middle, middle
+
     def frame(self, now: float) -> np.ndarray:
         picture, (width, height) = self.ready, self.size
         tall, wide = picture.shape[:2]
@@ -237,6 +250,10 @@ class Shot:
         move = self.moves[self.number % len(self.moves)]
         progress = min(1, max(0, (now - self.start) / (self.end - self.start + self.tail)))
         progress = progress * progress * (3 - 2 * progress)
+        if move in ("left", "right", "up", "down"):  # lia mà vẫn giữ mặt nhân vật trong khung; không còn chỗ lia thì phóng chậm
+            side = move in ("left", "right")
+            low, high = self.span(side, (wide if side else tall) - (width if side else height) * full / 1.08, (width if side else height) * full / 1.08)
+            move = move if high - low > 0.04 * (wide if side else tall) else "in"
         zoom = 1.0
         if self.close:
             move, zoom = "close", 1.3 + 0.07 * progress
@@ -255,10 +272,13 @@ class Shot:
                 at, lowest = depth.subject(self.near), room_y * 0.3
             x = min(room_x, max(0, at[0] * wide - width * ratio / 2))
             y = min(room_y, max(0, min(lowest, at[1] * tall - height * ratio * 0.38)))
-        if move in ("left", "right"):
-            x *= 2 * (progress if move == "right" else 1 - progress)
-        if move in ("up", "down"):
-            y *= 2 * (progress if move == "down" else 1 - progress)
+        else:
+            (left, right), (top, bottom) = self.span(True, room_x, width * ratio), self.span(False, room_y, height * ratio)
+            x, y = min(right, max(left, x)), min(bottom, max(top, y))
+            if move in ("left", "right"):
+                x = left + (right - left) * (progress if move == "right" else 1 - progress)
+            if move in ("up", "down"):
+                y = top + (bottom - top) * (progress if move == "down" else 1 - progress)
         # Tọa độ là số thực nên chuyển động mượt, không rung từng điểm ảnh.
         x, y = x + ratio / 2 - 0.5, y + ratio / 2 - 0.5
         if self.near is None:

@@ -1544,3 +1544,19 @@ def test_narration_manner_is_carried_over(tmp_path, monkeypatch):
     text = next(a[2] for a in asked if a[0] == "writing")
     assert "<truoc>" in text and "nó không có não. Trần Minh cười." in text
     assert "nó không có não" in project.load(project.follow(second))["told"] and "told" not in web.view(second)
+
+
+@pytest.mark.parametrize("faces", [[0.02, 0.3, 0.2, 0.5], [0.8, 0.6, 0.98, 0.9], [0.4, 0.05, 0.6, 0.2]])
+def test_camera_moves_keep_the_face_in_view(tmp_path, faces):
+    picture = np.full((1000, 900, 3), 40, np.uint8)
+    a, b, c, d = (round(v * s) for v, s in zip(faces, (900, 1000, 900, 1000)))
+    picture[b:d, a:c] = (250, 20, 20)
+    path = tmp_path / "a.png"
+    Image.fromarray(picture).save(path)
+    whole = (c - a) * (d - b) * (640 * 1.12 / 1000 * 0.98) ** 2
+    for number in range(8):
+        shot = render.Shot(path, (360, 640), 0, 4, number, faces=faces)
+        shot.prepare()
+        seen = [shot.frame(t) for t in (0, 2, 4)]
+        assert all((f[..., 0] > 200).sum() > whole * 0.75 for f in seen), number
+        assert np.abs(seen[0].astype(int) - seen[2]).mean() > 0.2, number  # vẫn chuyển động
