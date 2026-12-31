@@ -48,6 +48,7 @@ STEPS = {
     "prepare": lambda key: story.prepare(key) or "Đã đọc xong. Hãy xem lại nhân vật rồi viết kịch bản",
     "script": lambda key: story.script(key) or "Đã có kịch bản. Hãy xem lại các cảnh rồi vẽ tranh",
     "again": lambda key: (story.restart(key), story.script(key)) and "Đã viết lại kịch bản",
+    "cast": lambda key: "Còn nhân vật chưa vẽ được tranh mẫu, hãy thử lại" if images.cast(key) else "Đã có tranh mẫu. Hãy xem ở mục Nhân vật rồi vẽ các cảnh",
     "draw": draw_all,
     "reuse": lambda key: story.reuse(key) or "Đã chọn tranh gốc cho các cảnh",
     "render": lambda key: render.render(key) and "Video đã xong",
@@ -141,7 +142,9 @@ def save(key: str, asked: dict) -> None:
                 name = line(q.get("name"), 80)
                 if name and name not in {x["name"] for x in people}:
                     people.append({"name": name, "aliases": [line(a, 80) for a in q.get("aliases") or [] if line(a)][:8], "look": line(q.get("look")),
-                                   "states": states(q.get("states")), "role": line(q.get("role")), "address": line(q.get("address")), "art": q.get("art") if q.get("art") in art else None})
+                                   "states": states(q.get("states")), "role": line(q.get("role")), "address": line(q.get("address")), "art": q.get("art") if q.get("art") in art else None,
+                                   "drawn": line(q.get("drawn")), "dressed": q.get("dressed") if q.get("dressed") in art else None,
+                                   "origin": q.get("origin") if q.get("origin") in art else None, "sheet": bool(q.get("sheet"))})
                     was = line(q.get("was"), 80)
                     if was and was != name:  # đổi tên thì các cảnh và tranh đổi theo
                         for item in [*p["scenes"], *p["art"]]:

@@ -87,7 +87,7 @@ One video uses one image service only, because each draws in a different style.
 2. Create a Workers AI token, copy your **Account ID**, and paste both into **Cài đặt** (Settings).
 3. Choose `cloudflare` as the image source and draw as usual.
 
-The figure of 65 comes from the [price list](https://developers.cloudflare.com/workers-ai/platform/pricing/), for 1536x864 pictures with three references. When the allowance runs out, draw again the next day to continue. Cloudflare only accepts references smaller than 512x512, so small character details may suffer.
+The figure of 65 comes from the [price list](https://developers.cloudflare.com/workers-ai/platform/pricing/), for 1536x864 pictures with three references. When the allowance runs out, draw again the next day to continue. Character sheets and redrawn pictures count too. Cloudflare only accepts references smaller than 512x512, so small character details may suffer. Its filter sometimes blocks a harmless scene; NovelReel then rewords the scene and tries once more.
 
 ### Drawing on Google Colab by hand
 
@@ -118,7 +118,7 @@ NovelReel sends the whole batch to a **private** notebook, waits, downloads the 
 
 If a name is mispronounced, write `Kirito = Ki ri tô` under **Cách đọc tên riêng** (how to say names). The voice follows it and the subtitles keep the original name.
 
-Put `.mp3` files you may use into `assets/music` for background music.
+**Music and ambience.** NovelReel generates soft music that follows the mood of each scene, plus rain, wind and fire sounds, so there is nothing to license. To use your own music, put `.mp3` files you may use into `assets/music`. `MUSIC=0` and `NATURE_SOUNDS=0` turn them off.
 
 ## Use
 
@@ -136,8 +136,9 @@ python -m novelreel resume <project>                                            
 **For consistent characters**
 - Name art files after the characters, for example `Alice.jpg`. Otherwise the AI looks at the pictures and matches them itself.
 - Check the character sheet before drawing. The reference picture and the description matter most.
-- Characters that appear more than once but have no art get a portrait first, which is then used as their reference.
-
+- Before the scenes, each main character gets a full-body sheet based on the original art. Press **3a** on the project page to draw only the sheets, then approve or redraw them. `CHARACTER_SHEETS=0` skips this step.
+- After drawing, the AI inspects every picture for extra people, mixed-up characters or stray text and redraws the bad ones once. What still looks wrong is flagged for you. On Kaggle it only flags. `PICTURE_CHECK=0` turns this off.
+- Before rendering, the AI also marks where the faces are, so close views keep heads in frame, and picks the picture for the thumbnail.
 - When a character changes clothes, gets hurt or grows up, the sheet records it by chapter, for example `12: school uniform`. The AI fills this in while reading and you can edit it.
 - Group art is cut into one reference per person, so the model does not mix up faces.
 
@@ -158,15 +159,18 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Part | Status |
 | --- | --- |
 | Reading, characters, matching art, all three scripts | Run with Claude on one short story of three chapters |
-| Scripts based on the original text, and the check against it | Run with Claude on the same short story. Long novels: automated tests only |
+| Scripts based on the original text, and the check against it | Run with Claude on the same short story, and as a quick review of a whole novel, *The Wonderful Wizard of Oz* (24 chapters, 80 pictures) |
 | Depth, close views, rain, snow, petals, embers | Rendered on real art and checked frame by frame |
-| Drawing on Kaggle | Run on the real Kaggle: 5 landscape scenes in 15.6 minutes including start-up, about 2 minutes per picture on each of the two T4 GPUs |
-| Cloudflare, Colab notebook | Automated tests only, not yet run with a real account |
+| Drawing on Kaggle | Run on the real Kaggle: 5 landscape scenes in 15.6 minutes including start-up, about 2 minutes per picture on each of the two T4 GPUs. A faster number format was then added: 6 character sheets took about 5 minutes once a machine was free |
+| Cloudflare | Run with a real account: 6 character sheets in 9 seconds and 22 scenes in 31 seconds |
+| AI picture check | Run on those 22 pictures: it flagged 11, and 5 were still flagged after one redraw. Four of those scenes needed a simpler description written by hand |
+| Colab notebook | Automated tests only |
+| Generated music and ambience | Levels measured, not judged by ear |
 | Google and VieNeu voices | Tested with a fake server only |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
 | Web interface | Clicked through in Edge |
-| **Image services** | **Only tested against a fake server.** Requests follow each service's documentation, but no real picture has been generated yet |
-| Long novels, DOCX and PDF from real books, vertical video, translation | Automated tests only |
+| Agnes, fal, Gemini, OpenAI, local image servers | **Only tested against a fake server.** Requests follow each service's documentation |
+| In-depth review and full mode on long novels, DOCX and PDF from real books, vertical video, translation | Automated tests only |
 
 AI makes mistakes. Check the script against the novel before you publish.
 
@@ -190,6 +194,7 @@ uv run python -m pytest
 | [story.py](novelreel/story.py) | Character sheet, scripts and scenes |
 | [images.py](novelreel/images.py) | Reference pictures, prompts and image services |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Voice, subtitles and video |
+| [sound.py](novelreel/sound.py) | Generated music and ambience |
 | [remote.py](novelreel/remote.py), [colab.py](novelreel/colab.py), [worker.py](novelreel/worker.py) | Drawing on Kaggle and Colab GPUs |
 | [depth.py](novelreel/depth.py), [effects.py](novelreel/effects.py) | Depth, rain and snow |
 | [web.py](novelreel/web.py), [static](novelreel/static) | Interface |

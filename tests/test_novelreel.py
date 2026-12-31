@@ -55,10 +55,10 @@ def fake_ai(monkeypatch, **answers):
     asked = []
 
     def complete(system, user, pictures=()):
-        kind = next(k for k, mark in (("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
+        kind = next(k for k, mark in (("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
                                       ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
         asked.append((kind, system, user, list(pictures)))
-        reply = answers[kind]
+        reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
         return json.dumps(reply(user) if callable(reply) else reply, ensure_ascii=False)
 
     monkeypatch.setattr(llm, "complete", complete)
@@ -351,6 +351,7 @@ B64 = {"data": [{"b64_json": base64.b64encode(jpeg("orange", (1536, 864))).decod
 
 
 def test_agnes_gets_the_original_art_of_people_in_the_scene(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHARACTER_SHEETS", "0")
     key = ready(tmp_path, monkeypatch)
     monkeypatch.setenv("AGNES_API_KEY", "k")
     api = Api(monkeypatch, lambda n: (200, B64))
@@ -393,6 +394,7 @@ def test_bad_key_stops_at_once_and_busy_is_retried(tmp_path, monkeypatch):
 
 
 def test_one_failed_scene_does_not_stop_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHARACTER_SHEETS", "0")
     key = ready(tmp_path, monkeypatch)
     monkeypatch.setenv("AGNES_API_KEY", "k")
     Api(monkeypatch, lambda n: (400, {"error": "blocked"}) if n == 1 else (200, B64))
@@ -517,6 +519,42 @@ def test_long_pictures_get_a_close_view(tmp_path):
     shots = render.framings([render.Shot(wide, (320, 180), 0, 5, 0), render.Shot(wide, (320, 180), 5, 23, 1, "rain"), render.Shot(tall, (320, 180), 23, 50, 2)])
     assert [s.close for s in shots] == [False, False, True, False, False] and shots[2].effect == "rain"
     assert all(a.end == b.start for a, b in zip(shots, shots[1:])) and shots[-1].end == 50
+
+
+def test_camera_is_aimed_once_per_picture(tmp_path, monkeypatch):
+    asked = fake_ai(monkeypatch, reading=READ, cutting=cutting, aiming={"pictures": [{"n": 1, "faces": [10, 5, 30, 25], "cover": 8}, {"n": 2, "faces": [50, 5, 40, 25], "cover": 9}, {"n": 99, "faces": [1, 1, 2, 2]}]})
+    key = project.create(novel(tmp_path), mode="full")
+    story.script(key)
+    folder = project.folder(key) / "pictures"
+    folder.mkdir(exist_ok=True)
+    count = len(project.load(key)["scenes"])
+    for n in range(count):
+        (folder / f"{n}.jpg").write_bytes(jpeg("teal", (320, 180)))
+    project.edit(key, lambda p: [s.update(picture=f"{n}.jpg") for n, s in enumerate(p["scenes"])])
+    images.aim(key)
+    scenes = project.load(key)["scenes"]
+    assert scenes[0]["aim"] == {"of": "0.jpg", "faces": [0.1, 0.05, 0.3, 0.25], "cover": 8}
+    assert count < 2 or "aim" not in scenes[1]  # khung ngược thì bỏ, dựng theo cách đoán
+    before = len([a for a in asked if a[0] == "aiming"])
+    project.edit(key, lambda p: [s.update(aim={"of": s["picture"], "faces": [0, 0, 1, 1], "cover": 1}) for s in p["scenes"]])
+    images.aim(key)
+    assert len([a for a in asked if a[0] == "aiming"]) == before
+
+
+def test_close_view_keeps_heads_in_frame(tmp_path):
+    picture = np.zeros((864, 1536, 3), np.uint8)
+    picture[90:200, 300:420] = 255  # cái đầu ở góc trên bên trái
+    path = tmp_path / "head.png"
+    Image.fromarray(picture).save(path)
+    faces = [300 / 1536, 90 / 864, 420 / 1536, 200 / 864]
+    shot = render.framings([render.Shot(path, (320, 180), 0, 18, 0, faces=faces)])[1]
+    shot.prepare()
+    assert shot.close
+    for now in (shot.start, shot.end):
+        seen = shot.frame(now)[..., 0] > 128
+        assert seen[:2].sum() == 0 and seen.sum() > 320 * 180 * 110 * 120 / 1536 / 864 * 1.2  # trọn cái đầu, không chạm mép trên
+    crowd = render.framings([render.Shot(path, (320, 180), 0, 18, 0, faces=[0.05, 0.1, 0.95, 0.4])])
+    assert not any(s.close for s in crowd)  # người đứng rải rác thì không cận cảnh
 
 
 def test_names_are_said_one_way_and_shown_another():
@@ -872,3 +910,92 @@ def test_epub_with_several_chapters_in_one_file(tmp_path):
     found, _, _ = book.read(path)
     assert [c["title"] for c in found] == ["Chapter I", "Chapter II", "Chapter III"]
     assert found[1]["text"].startswith('"ALICE went home II.')
+
+
+def test_main_characters_get_a_full_body_sheet_from_the_original_art(tmp_path, monkeypatch):
+    def seeing(user):
+        return {"pictures": [{"n": 1, "who": ["Lan"], "about": "Lan", "solo": True, "wears": {"Lan": "black hair"}},
+                             {"n": 2, "who": ["Lan"], "about": "Lan", "solo": True, "wears": {"Lan": "black hair, red coat, blue boots"}}], "style": "ink"}
+
+    fake_ai(monkeypatch, reading=READ, cutting=cutting, seeing=seeing)
+    key = project.create(novel(tmp_path), mode="full", last=2)
+    for shade in ("teal", "navy"):
+        project.add_art(key, jpeg(shade))
+    story.script(key)
+    assert "red coat" in project.load(key)["people"][0]["drawn"]
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    api = Api(monkeypatch, lambda n: (200, B64))
+    assert images.cast(key) == 0 and len(api.calls) == 1  # chỉ vẽ tranh mẫu
+    sent = api.calls[0][2]["json"]
+    assert "Full body" in sent["prompt"] and "red coat" in sent["prompt"] and len(sent["extra_body"]["image"]) == 2
+    lan = project.load(key)["people"][0]
+    assert lan["sheet"] and lan["origin"] in (1, 2) and lan["art"] == 3
+    web.save(key, {"people": project.load(key)["people"]})
+    images.draw(key)  # đã duyệt thì không vẽ lại mẫu
+    assert not any("Character reference" in c[2]["json"]["prompt"] for c in api.calls[1:])
+    assert len(api.calls[1][2]["json"]["extra_body"]["image"]) == 2  # tranh mẫu và tranh gốc
+
+
+def test_music_bed_is_seamless_and_follows_the_scenes(tmp_path):
+    import wave
+
+    import numpy as np
+
+    from novelreel import sound
+
+    def made(name, scenes, **more):
+        sound.bed(tmp_path / name, scenes, 20.0, **more)
+        with wave.open(str(tmp_path / name)) as f:
+            return np.frombuffer(f.readframes(f.getnframes()), "<i2").astype(float)
+
+    scenes = [{"start": 0, "length": 10, "mood": "sad", "effect": "rain"}, {"start": 10, "length": 10, "mood": "tense", "effect": ""}]
+    both, rain = made("a.wav", scenes), made("b.wav", scenes, music=False)
+    assert len(both) == 20 * sound.RATE and 500 < abs(both).max() < 32000
+    assert rain[4 * sound.RATE:9 * sound.RATE].std() > 100 and abs(rain[12 * sound.RATE:]).max() == 0
+    pad = made("c.wav", scenes, nature=False)
+    joint = abs(np.diff(pad))
+    assert joint[sound.BLOCK * sound.RATE - 3:sound.BLOCK * sound.RATE + 3].max() <= joint.max() * 0.9 + 1  # không có tiếng lách tách ở chỗ nối khối
+
+
+def test_moods_are_chosen_once(tmp_path, monkeypatch):
+    asked = fake_ai(monkeypatch, reading=READ, cutting=cutting, feeling=lambda user: {"moods": {n: "sad" for n in re.findall(r"Cảnh (\d+)", user)}})
+    key = project.create(novel(tmp_path), mode="full", last=1)
+    story.script(key)
+    story.feel(key)
+    story.feel(key)
+    assert {s["mood"] for s in project.load(key)["scenes"]} == {"sad"} and sum(a[0] == "feeling" for a in asked) == 1
+
+
+def test_the_ending_of_a_long_story_has_source_text():
+    texts = [f"## Chương {n}: C{n}\n" + "\n".join(f"line {n}-{i} " + "x" * 200 for i in range(200)) for n in range(1, 11)]
+    events = [{"part": n, "from": 10 * k + 1, "to": 10 * k + 10, "what": "e", "kind": "turn", "weight": 3} for n in range(10) for k in range(15)]
+    lines, where = story.evidence({"events": events}, texts, 0, 10)
+    got = [sum(len(line) for chapter, line in lines if chapter == n) for n in range(1, 11)]
+    assert min(got) > story.SOURCE / 10 * 0.8 and sum(got) <= story.SOURCE and where == sorted(where)
+
+
+def test_blocked_scene_is_described_more_gently_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHARACTER_SHEETS", "0")
+    fake_ai(monkeypatch, reading=READ, cutting=cutting, rewriting={"voice": "khác", "image": "a calm wide view", "people": [], "place": ""})
+    key = project.create(novel(tmp_path), mode="full", last=1)
+    story.script(key)
+    project.edit(key, lambda p: [s.update(people=[]) for s in p["scenes"]])
+    voices = [s["voice"] for s in project.load(key)["scenes"]]
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    monkeypatch.setattr(images, "_call", lambda url, headers, json: B64 if "calm wide view" in json["prompt"] else (_ for _ in ()).throw(images.Blocked("chặn")))
+    assert images.draw(key) == 0
+    assert all(s["image"] == "a calm wide view" and s["picture"] for s in project.load(key)["scenes"]) and voices == [s["voice"] for s in project.load(key)["scenes"]]
+
+
+def test_bad_pictures_are_drawn_again_once_then_reported(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHARACTER_SHEETS", "0")
+    fake_ai(monkeypatch, reading=READ, cutting=cutting, inspecting={"bad": [{"n": 1, "why": "Hai Lan", "fix": "Show exactly one Lan."}, {"n": 99}]})
+    key = project.create(novel(tmp_path), mode="full", last=1)
+    story.script(key)
+    project.edit(key, lambda p: [s.update(people=[]) for s in p["scenes"]])
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    api = Api(monkeypatch, lambda n: (200, B64))
+    count = len(project.load(key)["scenes"])
+    assert images.draw(key) == 0
+    assert len(api.calls) == count + 1 and "exactly one Lan" in api.calls[-1][2]["json"]["prompt"]
+    assert ["Hai Lan" in s["error"] for s in project.load(key)["scenes"]] == [True] + [False] * (count - 1)

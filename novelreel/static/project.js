@@ -45,7 +45,7 @@ function overview() {
     P.advice.length > 0 && el("details", {className: "warn"}, el("summary", {}, "Trước khi đăng"), el("ul", {}, P.advice.map(m => el("li", {}, m)))),
     !e.source && el("p", {className: "bad"}, "Chưa có nguồn vẽ tranh. ", el("a", {href: "/settings"}, "Dán khóa trong Cài đặt"), ", hoặc tự đưa ảnh vào từng cảnh."),
     el("p", {className: "row"}, go("1. Đọc truyện, xem tranh", "prepare"), done ? el("button", {onclick: ev => confirm("Bỏ kịch bản và tranh hiện tại để viết lại?") && run("again")(ev)}, "2. Viết lại kịch bản") : go("2. Viết kịch bản", "script"),
-      go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go("4. Dựng video", "render"), go("Làm hết các bước", "all", true)),
+      done > 0 && e.left > 0 && e.source && go("3a. Vẽ mẫu nhân vật để duyệt", "cast"), go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go("4. Dựng video", "render"), go("Làm hết các bước", "all", true)),
     e.left > 0 && el("details", {open: P.colab}, el("summary", {}, "Vẽ bằng Google Colab, tự bấm chạy"),
       el("p", {className: "note"}, "Tải notebook về, mở colab.research.google.com, chọn Upload, đổi runtime sang T4 GPU rồi bấm Run all. Xong thì đưa file novelreel-colab.zip vào đây."),
       el("p", {className: "row"}, el("button", {onclick: ev => during(ev.target, async () => {
@@ -77,7 +77,10 @@ function people() {
       el("input", {value: p.address || "", placeholder: "Xưng hô", "aria-label": "Xưng hô", oninput: e => mine.address = e.target.value}),
       el("select", {"aria-label": "Tranh mẫu", onchange: e => { mine.art = +e.target.value || null; show(); }}, el("option", {value: ""}, "chọn tranh mẫu"),
         P.art.map(a => el("option", {value: a.id, selected: a.id === p.art}, `Tranh ${a.id}${a.name ? " " + a.name : ""}${a.who.length ? " (" + a.who.join(", ") + ")" : ""}`))),
-      el("button", {onclick: () => { mine.gone = true; card.remove(); }}, "Bỏ")));
+      el("textarea", {rows: 2, value: p.drawn || "", placeholder: "Trang phục như trong tranh gốc (tiếng Anh)", "aria-label": "Trang phục trong tranh gốc", oninput: e => mine.drawn = e.target.value}),
+      el("div", {className: "row"}, p.sheet && el("button", {onclick: e => confirm(`Vẽ lại tranh mẫu của ${p.name}?`) && during(e.target, async () => {
+        mine.sheet = false; mine.art = p.origin || null; await post("/save/" + P.key, {people: cards.map(c => c[0]).filter(m => !m.gone)}); await post("/run/" + P.key, {step: "cast"}); was = true; $("bar").hidden = false; })}, "Vẽ lại mẫu"),
+        el("button", {onclick: () => { mine.gone = true; card.remove(); }}, "Bỏ"))));
     return [mine, card];
   });
   const box = el("div", {className: "people"}, cards.map(c => c[1]));

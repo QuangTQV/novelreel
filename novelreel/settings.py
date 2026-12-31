@@ -19,6 +19,8 @@ GROUPS = [
         ("OPENAI_IMAGE_QUALITY", "OpenAI: chất lượng", ("", "low", "medium", "high"), "", "Để trống thì dịch vụ tự chọn, khó đoán giá"),
         ("LOCAL_IMAGE_URL", "Máy chủ vẽ tranh trên máy: địa chỉ", TEXT, "", "Có API ảnh kiểu OpenAI, ví dụ http://127.0.0.1:1234/v1. Tên nguồn: local"),
         ("LOCAL_IMAGE_MODEL", "Máy chủ vẽ tranh trên máy: model", TEXT, "", ""),
+        ("CHARACTER_SHEETS", "Vẽ tranh mẫu toàn thân cho nhân vật trước", ("", "1", "0"), "1", "Giữ trang phục giống nhau giữa các cảnh, tốn thêm một tranh mỗi nhân vật chính. 0 là dùng thẳng tranh gốc"),
+        ("PICTURE_CHECK", "AI kiểm tra tranh sau khi vẽ", SWITCH, "1", "Tự vẽ lại một lần các tranh hỏng (thừa người, lẫn nhân vật, có chữ), tốn thêm vài tranh"),
         ("REFERENCES", "Số tranh mẫu mỗi cảnh", ("", "0", "1", "2", "3", "4"), "3", "Nhiều hơn thì giữ được nhiều nhân vật hơn, nhưng fal tính tiền từng tranh mẫu"),
         ("SECONDS_PER_PICTURE", "Số giây mỗi tranh", TEXT, "9", "Từ 4 đến 60. Số lớn thì ít tranh và rẻ hơn"),
         ("AGNES_IMAGE_MODEL", "Agnes: model", TEXT, "agnes-image-2.5-flash", ""),
@@ -47,7 +49,8 @@ GROUPS = [
         ("ELEVENLABS_VOICE_ID", "ElevenLabs: mã giọng", TEXT, "", ""),
         ("DEPTH", "Chiều sâu cho tranh", SWITCH, "1", "Nhân vật trôi nhẹ so với nền. Lần đầu tải model 99 MB. Tắt thì dựng nhanh hơn"),
         ("SUBTITLES", "Gắn phụ đề vào hình", SWITCH, "1", "File .srt luôn được tạo"),
-        ("MUSIC", "Nhạc nền", SWITCH, "1", "Lấy ngẫu nhiên một file .mp3 trong assets/music"),
+        ("MUSIC", "Nhạc nền", SWITCH, "1", "Lấy ngẫu nhiên một file .mp3 trong assets/music; không có thì tự tạo nhạc êm theo không khí từng cảnh"),
+        ("NATURE_SOUNDS", "Tiếng mưa, gió, lửa", SWITCH, "1", "Theo hiệu ứng của từng cảnh"),
         ("SUBTITLE_FONT", "Font phụ đề", TEXT, "Segoe UI", ""),
     ]),
 ]

@@ -81,7 +81,7 @@ Mỗi video chỉ dùng một nguồn, vì mỗi nguồn vẽ một kiểu.
 2. Tạo token Workers AI và chép **Account ID**, dán cả hai vào **Cài đặt**.
 3. Chọn nguồn `cloudflare` rồi vẽ như bình thường.
 
-Con số 65 tranh tính từ [bảng giá](https://developers.cloudflare.com/workers-ai/platform/pricing/) với tranh 1536x864 và ba tranh mẫu. Hết hạn mức thì hôm sau bấm vẽ để làm tiếp. Cloudflare chỉ nhận tranh mẫu nhỏ hơn 512x512, nên chi tiết nhỏ của nhân vật có thể kém hơn.
+Con số 65 tranh tính từ [bảng giá](https://developers.cloudflare.com/workers-ai/platform/pricing/) với tranh 1536x864 và ba tranh mẫu. Tranh mẫu nhân vật và tranh vẽ lại cũng tính vào đó. Bộ lọc của Cloudflare đôi khi chặn nhầm cảnh bình thường; NovelReel sẽ diễn đạt lại rồi thử thêm một lần. Hết hạn mức thì hôm sau bấm vẽ để làm tiếp. Cloudflare chỉ nhận tranh mẫu nhỏ hơn 512x512, nên chi tiết nhỏ của nhân vật có thể kém hơn.
 
 ### Vẽ bằng Google Colab, tự bấm chạy
 
@@ -111,7 +111,8 @@ NovelReel gửi cả lô tranh lên một notebook **riêng tư**, chờ vẽ xo
 | `openai`, `elevenlabs` | Đa ngôn ngữ | Trả phí |
 
 Tên riêng đọc sai thì ghi `Kirito = Ki ri tô` vào ô **Cách đọc tên riêng**: giọng đọc theo cách ghi, phụ đề vẫn hiện tên gốc.
- Nhạc nền: bỏ file `.mp3` bạn được phép dùng vào `assets/music`.
+
+**Nhạc và âm thanh nền.** NovelReel tự tạo nhạc êm theo không khí từng cảnh, kèm tiếng mưa, gió, lửa, nên không vướng bản quyền nhạc. Muốn dùng nhạc riêng thì bỏ file `.mp3` bạn được phép dùng vào `assets/music`. Tắt bằng `MUSIC=0` và `NATURE_SOUNDS=0`.
 
 ## Sử dụng
 
@@ -129,8 +130,9 @@ python -m novelreel resume <mã dự án>                                       
 **Để nhân vật giống nhau giữa các cảnh**
 - Đặt tên file tranh theo tên nhân vật, ví dụ `Lan Anh.jpg`. Không đặt thì AI tự xem tranh và nhận người.
 - Xem lại hồ sơ nhân vật trước khi vẽ. Tranh mẫu và phần tả ngoại hình quyết định nhiều nhất.
-- Nhân vật xuất hiện nhiều lần mà chưa có tranh gốc sẽ được vẽ chân dung trước, rồi lấy chân dung đó làm mẫu.
-
+- Trước khi vẽ cảnh, mỗi nhân vật chính có một tranh mẫu toàn thân dựa trên tranh gốc. Bấm **3a** trong trang dự án để chỉ vẽ tranh mẫu, rồi duyệt hoặc vẽ lại. Bỏ bước này bằng `CHARACTER_SHEETS=0`.
+- Vẽ xong, AI soi từng tranh xem có thừa người, lẫn nhân vật hay dính chữ không và tự vẽ lại một lần. Tranh vẫn chưa ổn được đánh dấu cho bạn xem. Với Kaggle thì chỉ đánh dấu. Tắt bằng `PICTURE_CHECK=0`.
+- Trước khi dựng, AI chỉ ra khuôn mặt nằm ở đâu để cận cảnh không cắt mất đầu nhân vật, và chọn tranh làm ảnh bìa.
 - Nhân vật đổi trang phục, bị thương hay lớn lên thì hồ sơ ghi theo chương, ví dụ `12: school uniform`. AI tự ghi khi đọc, bạn sửa được.
 - Tranh gốc có nhiều người được cắt riêng từng người làm mẫu, để model không vẽ lẫn mặt.
 
@@ -150,16 +152,19 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 
 | Phần | Tình trạng |
 | --- | --- |
-| Kịch bản bám nguyên văn và bước đối chiếu | Chạy thật bằng Claude với cùng truyện ngắn đó. Truyện dài mới qua test tự động |
+| Kịch bản bám nguyên văn và bước đối chiếu | Chạy thật bằng Claude với truyện ngắn ba chương, và review nhanh trọn cuốn *The Wonderful Wizard of Oz* (24 chương, 80 tranh) |
 | Chiều sâu, cận cảnh, mưa, tuyết, hoa, tàn lửa | Đã dựng và xem khung hình trên tranh thật |
-| Vẽ bằng Kaggle | Đã chạy trên Kaggle thật: 5 cảnh ngang hết 15,6 phút tính cả mở máy, khoảng 2 phút mỗi tranh trên mỗi GPU T4 (có hai GPU) |
-| Cloudflare, notebook Colab | Mới qua test tự động, chưa chạy với tài khoản thật |
+| Vẽ bằng Kaggle | Đã chạy trên Kaggle thật: 5 cảnh ngang hết 15,6 phút tính cả mở máy, khoảng 2 phút mỗi tranh trên mỗi GPU T4 (có hai GPU). Sau đó đã đổi sang cách tính nhanh hơn: 6 tranh mẫu hết khoảng 5 phút kể từ lúc có máy |
+| Cloudflare | Đã chạy với tài khoản thật: 6 tranh mẫu hết 9 giây, 22 cảnh hết 31 giây |
+| AI soi tranh | Chạy trên 22 tranh đó: đánh dấu 11 tranh, vẽ lại một lần còn 5. Bốn cảnh trong số này phải viết lại mô tả đơn giản hơn bằng tay |
+| Notebook Colab | Mới qua test tự động |
+| Nhạc và âm thanh tự tạo | Đã đo âm lượng, chưa đánh giá bằng tai |
 | Giọng Google và VieNeu | Mới thử với máy chủ giả |
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
 | Giao diện web | Đã bấm thử trong Edge |
-| **Nguồn vẽ tranh** | **Mới thử với máy chủ giả.** Yêu cầu viết theo tài liệu của từng dịch vụ, nhưng chưa vẽ tranh thật nào |
-| Truyện dài, DOCX và PDF từ sách thật, video dọc, dịch | Mới qua test tự động |
+| Agnes, fal, Gemini, OpenAI, máy chủ vẽ riêng | **Mới thử với máy chủ giả.** Yêu cầu viết theo tài liệu của từng dịch vụ |
+| Review kĩ và chế độ đầy đủ với truyện dài, DOCX và PDF từ sách thật, video dọc, dịch | Mới qua test tự động |
 
 AI có thể kể sai. Hãy đối chiếu kịch bản với truyện trước khi đăng.
 
@@ -183,6 +188,7 @@ uv run python -m pytest
 | [story.py](novelreel/story.py) | Hồ sơ nhân vật, kịch bản, chia cảnh |
 | [images.py](novelreel/images.py) | Tranh mẫu, lời nhắc và nguồn vẽ tranh |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Giọng, phụ đề, video |
+| [sound.py](novelreel/sound.py) | Nhạc và âm thanh nền tự tạo |
 | [remote.py](novelreel/remote.py), [colab.py](novelreel/colab.py), [worker.py](novelreel/worker.py) | Vẽ trên GPU của Kaggle và Colab |
 | [depth.py](novelreel/depth.py), [effects.py](novelreel/effects.py) | Chiều sâu, mưa, tuyết |
 | [web.py](novelreel/web.py), [static](novelreel/static) | Giao diện |

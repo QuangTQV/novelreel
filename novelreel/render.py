@@ -17,7 +17,8 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from . import config, depth, effects, project, stop, tts
+from . import config, depth, effects, images, project, stop, story, tts
+from . import sound as soundscape
 
 log = logging.getLogger("novelreel.render")
 FPS = 30
@@ -160,8 +161,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 class Shot:
     """Một tranh trong một khoảng thời gian, kèm chuyển động chậm."""
 
-    def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int, effect: str = "", close: bool = False):
-        self.path, self.size, self.start, self.end, self.number, self.effect, self.close = path, size, start, end, number, effect, close
+    def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int, effect: str = "", close: bool = False, faces: list | None = None):
+        self.path, self.size, self.start, self.end, self.number, self.effect, self.close, self.faces = path, size, start, end, number, effect, close, faces
         self.ready, self.near = None, None
 
     def prepare(self) -> None:
@@ -201,8 +202,13 @@ class Shot:
         room_x, room_y = wide - width * ratio, tall - height * ratio
         x, y = room_x / 2, room_y / 2
         if self.close:
-            at = depth.subject(self.near)
-            x, y = min(room_x, max(0, at[0] * wide - width * ratio / 2)), min(room_y, max(0, at[1] * tall - height * ratio * 0.42))
+            if self.faces:  # đầu nhân vật nằm khoảng một phần ba phía trên khung
+                left, top, right, bottom = self.faces
+                at, lowest = ((left + right) / 2, (top + bottom) / 2), top * tall - height * ratio * 0.05
+            else:  # chưa biết mặt ở đâu: đầu thường nằm nửa trên tranh nên đừng hạ khung xuống nhiều
+                at, lowest = depth.subject(self.near), room_y * 0.3
+            x = min(room_x, max(0, at[0] * wide - width * ratio / 2))
+            y = min(room_y, max(0, min(lowest, at[1] * tall - height * ratio * 0.38)))
         if move in ("left", "right"):
             x *= 2 * (progress if move == "right" else 1 - progress)
         if move in ("up", "down"):
@@ -235,8 +241,9 @@ def framings(shots: list[Shot]) -> list[Shot]:
         with Image.open(shot.path) as opened:
             shape = opened.width / opened.height * shot.size[1] / shot.size[0]
         count = min(6, round(length / 6)) if length >= LONG and min(shape, 1 / shape) >= 0.6 else 1
+        wide = shot.faces and (shot.faces[2] - shot.faces[0] > 0.66 or shot.faces[3] - shot.faces[1] > 0.6)  # cận cảnh sẽ cắt mất người
         for n in range(count):
-            out.append(Shot(shot.path, shot.size, shot.start + length * n / count, shot.start + length * (n + 1) / count, len(out), shot.effect, n % 2 == 1))
+            out.append(Shot(shot.path, shot.size, shot.start + length * n / count, shot.start + length * (n + 1) / count, len(out), shot.effect, n % 2 == 1 and not wide, shot.faces))
     return out
 
 
@@ -336,6 +343,8 @@ def thumbnail(data: dict, picture: Path, out: Path) -> None:
 
 def render(key: str) -> Path:
     speak(key)
+    story.feel(key)
+    images.aim(key)
     data, base = project.load(key), project.folder(key)
     if not data["scenes"]:
         raise RuntimeError("Chưa có cảnh nào")
@@ -349,10 +358,11 @@ def render(key: str) -> Path:
     shots: list[Shot] = []
     for item, picture in zip(plan, pictures):
         picture = picture or (shots[-1].path if shots else first)  # cảnh thiếu tranh thì giữ tranh trước
+        aim = item["scene"].get("aim") or {}
         if shots and shots[-1].path == picture:
             shots[-1].end = item["start"] + item["length"]
         else:
-            shots.append(Shot(picture, size, item["start"], item["start"] + item["length"], len(shots), item["scene"].get("effect", "")))
+            shots.append(Shot(picture, size, item["start"], item["start"] + item["length"], len(shots), item["scene"].get("effect", ""), faces=aim["faces"] if aim.get("of") == picture.name else None))
     shots = framings(shots)
     lines, titles, named = [], [], {c["number"]: c["title"] for c in project.chapters(key)}
     room = 26 if data["shape"] == "tall" else 64
@@ -376,10 +386,21 @@ def render(key: str) -> Path:
     (work / "sounds.txt").write_text("".join(f"file '{i['scene']['id']}.wav'\n" for i in plan), encoding="utf-8")
     ffmpeg("-f", "concat", "-safe", "0", "-i", work / "sounds.txt", "-c", "copy", work / "voice.wav")
     song, partial = music(), work / "video.mp4"
-    inputs = ["-i", "voice.wav", *(["-stream_loop", "-1", "-i", str(song.resolve())] if song else [])]
+    own = config.get("MUSIC", "1") != "0" and not song
+    nature = config.get("NATURE_SOUNDS", "1") != "0" and any(i["scene"].get("effect") in soundscape.NOISES for i in plan)
+    layers = []  # (nguồn, độ to)
+    if song:
+        layers.append((["-stream_loop", "-1", "-i", str(song.resolve())], 0.22))
+    if own or nature:
+        log.info("Đang tạo nhạc nền")
+        soundscape.bed(work / "bed.wav", [{"start": i["start"], "length": i["length"], "mood": i["scene"].get("mood"), "effect": i["scene"].get("effect")} for i in plan], total, own, nature)
+        layers.append((["-i", "bed.wav"], 0.3))
+    inputs = ["-i", "voice.wav", *(x for source, _ in layers for x in source)]
     level = "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000"
-    graph = f"[0:v]ass=text.ass[v];[1:a]{level}[a]" if not song else \
-        ("[0:v]ass=text.ass[v];[1:a]asplit[say][key];[2:a]volume=0.22,aformat=channel_layouts=mono[bed];"
+    graph = f"[0:v]ass=text.ass[v];[1:a]{level}[a]" if not layers else \
+        ("[0:v]ass=text.ass[v];[1:a]asplit[say][key];"
+         + "".join(f"[{n}:a]volume={loud},aresample=48000,aformat=channel_layouts=mono[l{n}];" for n, (_, loud) in enumerate(layers, 2))
+         + "".join(f"[l{n}]" for n in range(2, 2 + len(layers))) + f"amix=inputs={len(layers)}:duration=longest:normalize=0[bed];"
          f"[bed][key]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[low];[say][low]amix=inputs=2:duration=first:normalize=0,{level}[a]")
     process = subprocess.Popen(
         [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-",
@@ -405,7 +426,8 @@ def render(key: str) -> Path:
     if failed:
         raise RuntimeError("ffmpeg dựng video lỗi: " + (work / "ffmpeg.log").read_text(encoding="utf-8", errors="replace")[-300:])
     partial.replace(base / "video.mp4")
-    thumbnail(data, first, base / "thumbnail.jpg")
+    best = max((n for n, p in enumerate(pictures) if p), key=lambda n: ((data["scenes"][n].get("aim") or {}).get("cover", 0), -n))
+    thumbnail(data, pictures[best], base / "thumbnail.jpg")
     for leftover in work.iterdir():
         try:
             leftover.unlink()

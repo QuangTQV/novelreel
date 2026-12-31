@@ -78,14 +78,16 @@ def engines(job):
     def painter(gpu):
         own = Flux2KleinPipeline.from_pretrained(model, text_encoder=None, tokenizer=None, torch_dtype=kind).to(f"cuda:{gpu}")
         own.set_progress_bar_config(disable=True)
+        if job.get("half", True):  # T4 không có bfloat16 thật nên tính bằng float16 nhanh hơn nhiều
+            own.transformer.to(torch.float16)
         decode = own.vae.decode
 
-        def decode_alone(*args, **more):
+        def decode_alone(latents, *args, **more):
             """Lúc giải mã tranh thì model vẽ tạm ra RAM, nhường khoảng 8 GB bộ nhớ GPU."""
             own.transformer.to("cpu")
             torch.cuda.empty_cache()
             try:
-                return decode(*args, **more)
+                return decode(latents.to(own.vae.dtype), *args, **more)
             finally:
                 torch.cuda.empty_cache()
                 own.transformer.to(f"cuda:{gpu}")
@@ -94,10 +96,27 @@ def engines(job):
 
         def once(item, refs):
             with torch.inference_mode():
-                return own(image=refs or None, prompt_embeds=hints[item["name"]].to(f"cuda:{gpu}"), width=item["width"], height=item["height"],
+                return own(image=refs or None, prompt_embeds=hints[item["name"]].to(f"cuda:{gpu}", own.transformer.dtype), width=item["width"], height=item["height"],
                            num_inference_steps=4, guidance_scale=1.0, generator=torch.Generator("cpu").manual_seed(item["seed"])).images[0]
 
+        def good(picture):
+            """float16 tràn số thì tranh ra đen hoặc một màu."""
+            return max(high - low for low, high in picture.convert("RGB").getextrema()) > 40
+
         def paint(item, refs):
+            if own.transformer.dtype == torch.float16:
+                try:
+                    picture = once(item, refs)
+                    if good(picture):
+                        return picture
+                    print("float16 ra tranh hỏng", flush=True)
+                except torch.cuda.OutOfMemoryError as error:
+                    print("thiếu bộ nhớ với float16:", str(error)[:200], flush=True)
+                except Exception as error:
+                    print("float16 lỗi:", type(error).__name__, str(error)[:300], flush=True)
+                own.transformer.to(kind)  # quay về cách chậm mà chắc cho mọi tranh sau
+                gc.collect()
+                torch.cuda.empty_cache()
             try:
                 picture = once(item, refs)
             except torch.cuda.OutOfMemoryError as error:
