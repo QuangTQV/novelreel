@@ -38,7 +38,14 @@ def _write(key: str, data: dict) -> None:
     path = home() / key / "project.json"
     partial = path.with_suffix(".part")
     partial.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    partial.replace(path)
+    for wait in (0.05, 0.1, 0.2, 0.4, 0.8, 0):
+        try:
+            partial.replace(path)
+            return
+        except PermissionError:  # Windows: chương trình khác đang mở file
+            if not wait:
+                raise
+            time.sleep(wait)
 
 
 def edit(key: str, change) -> dict:
@@ -54,7 +61,8 @@ def every() -> list[dict]:
     out = []
     for path in home().glob("*/project.json"):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            with LOCK:
+                data = json.loads(path.read_text(encoding="utf-8"))
             out.append({"key": path.parent.name, **{k: data.get(k) for k in ("title", "mode", "created")},
                         "scenes": len(data.get("scenes", [])), "video": (path.parent / "video.mp4").exists()})
         except (OSError, ValueError):

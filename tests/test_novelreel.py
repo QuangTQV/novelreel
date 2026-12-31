@@ -762,3 +762,27 @@ def test_flux_3_and_local_server_requests(monkeypatch):
     api = Api(monkeypatch, lambda n: (200, B64))
     images.local("p", [], True)
     assert api.calls[0][0] == "http://127.0.0.1:1234/v1/images/generations" and "Authorization" not in api.calls[0][1]
+
+
+def test_home_page_never_blocks_saving(tmp_path):
+    """Trên Windows, ghi đè file đang bị chỗ khác mở sẽ bị từ chối. Việc chạy nền không được chết vì thế."""
+    key, over = project.create(novel(tmp_path)), threading.Event()
+
+    def look():
+        while not over.is_set():
+            project.every()
+            time.sleep(0.001)
+
+    reader = threading.Thread(target=look)
+    reader.start()
+    try:
+        for n in range(60):
+            project.edit(key, lambda p: p.update(notes=str(n)))
+    finally:
+        over.set()
+        reader.join()
+    # Phần mềm khác (diệt virus, sao lưu) giữ file một lúc thì chờ rồi ghi lại.
+    held = (project.folder(key) / "project.json").open("rb")
+    threading.Timer(0.15, held.close).start()
+    project.edit(key, lambda p: p.update(notes="cuối"))
+    assert project.load(key)["notes"] == "cuối"
