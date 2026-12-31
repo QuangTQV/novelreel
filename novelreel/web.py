@@ -1,5 +1,6 @@
 """Giao diện trên máy của bạn: tải truyện lên, sửa hồ sơ nhân vật, duyệt từng cảnh, dựng video."""
 
+import base64
 import json
 import logging
 import re
@@ -103,9 +104,29 @@ def view(key: str) -> dict:
     else:
         minutes = data["minutes"] or story.default_minutes(data["mode"], parts)
     left = images.cost(data)
-    return {**{k: v for k, v in data.items() if k != "summaries"}, "read": len(data["summaries"]), "key": key, "modes": project.MODES,
+    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle")}, "advice": advice(data), "waiting": bool(data.get("kaggle")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": project.MODES,
             "estimate": {"characters": size, "parts": parts, "minutes": round(minutes, 1), "pictures": len(data["scenes"]) or round(minutes * 60 / story.seconds()), **left},
             "files": {name: int((project.folder(key) / name).stat().st_mtime) for name in RESULTS if (project.folder(key) / name).exists()}}
+
+
+def states(raw) -> list[dict]:
+    """Ngoại hình theo chương, từ các dòng dạng `12: wearing a school uniform`."""
+    if isinstance(raw, list):
+        raw = "\n".join(f"{s.get('from')}: {s.get('look')}" for s in raw if isinstance(s, dict))
+    found = {int(n): " ".join(text.split())[:300] for n, text in re.findall(r"^\s*(\d{1,5})\s*:\s*(\S.*)$", str(raw or ""), re.M)}
+    return [{"from": n, "look": text} for n, text in sorted(found.items())]
+
+
+def advice(data: dict) -> list[str]:
+    """Nhắc trước khi đăng. Dựa trên chính sách công khai của YouTube, không phải tư vấn pháp lý."""
+    out = []
+    if data["mode"] == "full" and data.get("rights") != "own":
+        out.append("YouTube không cho kiếm tiền từ video chỉ đọc lại tác phẩm người khác, kể cả khi được phép. Muốn kiếm tiền thì nên dùng truyện của bạn, hoặc làm review có nhận xét riêng.")
+    if data["mode"] != "full" and not data.get("opinion"):
+        out.append("Thêm nhận xét của chính bạn trong Tùy chọn: video tóm tắt thuần túy dễ bị coi là nội dung lặp lại, thiếu góc nhìn riêng.")
+    if data.get("rights") in ("", "none"):
+        out.append("Bạn chưa xác nhận có quyền dùng truyện này. Đăng công khai cần được tác giả cho phép; tranh gốc cũng có bản quyền riêng.")
+    return out
 
 
 def save(key: str, asked: dict) -> None:
@@ -120,7 +141,7 @@ def save(key: str, asked: dict) -> None:
                 name = line(q.get("name"), 80)
                 if name and name not in {x["name"] for x in people}:
                     people.append({"name": name, "aliases": [line(a, 80) for a in q.get("aliases") or [] if line(a)][:8], "look": line(q.get("look")),
-                                   "role": line(q.get("role")), "address": line(q.get("address")), "art": q.get("art") if q.get("art") in art else None})
+                                   "states": states(q.get("states")), "role": line(q.get("role")), "address": line(q.get("address")), "art": q.get("art") if q.get("art") in art else None})
                     was = line(q.get("was"), 80)
                     if was and was != name:  # đổi tên thì các cảnh và tranh đổi theo
                         for item in [*p["scenes"], *p["art"]]:
@@ -134,6 +155,13 @@ def save(key: str, asked: dict) -> None:
         for field, size in (("style", 400), ("voice", 80), ("title", 120), ("language", 40)):
             if field in asked:
                 p[field] = line(asked[field], size) or p[field] * (field in ("title", "language"))
+        if "says" in asked:
+            p["says"] = str(asked["says"]).strip()[:5000]
+        if "opinion" in asked:
+            p["opinion"] = str(asked["opinion"]).strip()[:3000]
+        for field, allowed in (("spoil", story.SPOIL), ("rights", project.RIGHTS)):
+            if asked.get(field) in allowed:
+                p[field] = asked[field]
         if "notes" in asked:
             p["notes"] = str(asked["notes"]).strip()[:4000]
         if "minutes" in asked:
@@ -143,13 +171,13 @@ def save(key: str, asked: dict) -> None:
         if asked.get("shape") in project.SIZES:
             p["shape"] = asked["shape"]
         if asked.get("mode") in project.MODES and asked["mode"] != p["mode"]:
-            p.update(mode=asked["mode"], scenes=[], cut=0, scripted=False)
+            p.update(mode=asked["mode"], scenes=[], cut=0, scripted=False, missed=[])
         if "first" in asked or "last" in asked:
             first, last = int(asked.get("first") or p["first"]), int(asked.get("last") or p["last"])
             if not 1 <= first <= last <= len(p["chapters"]):
                 raise ValueError(f"Chương phải từ 1 đến {len(p['chapters'])}")
             if (first, last) != (p["first"], p["last"]):
-                p.update(first=first, last=last, summaries={}, scenes=[], cut=0, scripted=False)
+                p.update(first=first, last=last, summaries={}, events=[], digest={}, missed=[], scenes=[], cut=0, scripted=False)
 
     project.edit(key, change)
 
@@ -166,7 +194,16 @@ def save_scene(key: str, asked: dict) -> None:
         if "voice" in asked:
             if not re.search(r"\w", str(asked["voice"])):
                 raise ValueError("Lời đọc không được để trống. Muốn bỏ thì bấm Xóa cảnh")
+            if str(asked["voice"]).strip() != now["voice"]:
+                now.pop("doubt", None)
             now["voice"] = str(asked["voice"]).strip()[:6000]
+        if asked.get("fine"):
+            now.pop("doubt", None)
+        if asked.get("undo") and now.get("before"):
+            now["voice"] = now.pop("before")
+            now.pop("doubt", None)
+        if asked.get("effect") in ("", *story.EFFECTS):
+            now["effect"] = asked["effect"]
         if "image" in asked:
             now["image"] = " ".join(str(asked["image"]).split())[:900]
         if "people" in asked:
@@ -214,6 +251,9 @@ def home() -> bytes:
 <label>Đến chương <input name="last" type="number" min="1" placeholder="tự chọn"></label>
 <label>Ngôn ngữ lời đọc <input name="language" value="tiếng Việt"></label>
 <label class="check"><input type="checkbox" name="translate" value="1"> Chế độ đầy đủ: truyện đang ở tiếng khác, hãy dịch</label>
+<label>Kết truyện (review) <select name="spoil"><option value="all">Kể hết</option><option value="hint">Chỉ gợi mở</option><option value="none">Giấu hoàn toàn</option></select></label>
+<label>Quyền dùng truyện <select name="rights"><option value="">Chưa chọn</option>{"".join(f'<option value="{k}">{v}</option>' for k, v in project.RIGHTS.items())}</select></label>
+<label class="wide">Nhận xét của bạn (review) <textarea name="opinion" rows="2" placeholder="Bạn thích, chê hay nghĩ gì về truyện? AI sẽ đưa vào video đúng ý bạn"></textarea></label>
 <label class="wide">Ghi chú cho AI <textarea name="notes" rows="2" placeholder="Bối cảnh, xưng hô, điều cần nhấn mạnh hoặc tránh tiết lộ"></textarea></label>
 <button class="main">Tạo dự án</button><p class="wide note">Chỉ dùng truyện và tranh bạn có quyền dùng. Chế độ đầy đủ đọc nguyên văn nên cần được tác giả cho phép nếu bạn đăng công khai.</p></form>
 <h2>Đã tạo</h2><div class="cards">{rows or "<p>Chưa có dự án nào.</p>"}</div>""", "home.js")
@@ -359,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return project.create(path, query.get("title") or Path(query["name"]).stem * (suffix != ".epub"), query.get("mode", "quick"), query.get("shape", "wide"),
                                   query.get("language", ""), query.get("translate") == "1", float(query.get("minutes") or 0), int(query.get("first") or 1),
-                                  int(query.get("last") or 0), query.get("notes", ""))
+                                  int(query.get("last") or 0), query.get("notes", ""), spoil=query.get("spoil", "all"), opinion=query.get("opinion", ""), rights=query.get("rights", ""))
         finally:
             path.unlink(missing_ok=True)
 
@@ -387,8 +427,18 @@ class Handler(BaseHTTPRequestHandler):
             data = images.checked(images.SOURCES[source]("A young swordswoman with short silver hair standing on a windy hill at sunset. " + images.STYLE + ". No text.", [], False))
             return {"picture": images._uri(data), "source": source}
         elif name == "voices":
-            code = tts.code(str(asked.get("language") or ""))
-            return {"voices": [v for v in tts.voices() if v["locale"].startswith(code)] if config.get("VOICE_ENGINE", "edge") == "edge" else [], "default": tts.DEFAULTS[code]}
+            language = str(asked.get("language") or "")
+            return {"voices": tts.voices(language), "default": tts.DEFAULTS[tts.code(language)] if config.get("VOICE_ENGINE", "edge") == "edge" else ""}
+        elif name == "try-voice" and key:
+            data = project.load(key)
+            text = tts.spoken(data["scenes"][0]["voice"])[:220] if data["scenes"] else "Đêm ấy mưa rất to. Cô bé đứng dưới mái hiên, khẽ hỏi: Cậu có nghe thấy gì không?"
+            path = config.data_dir() / f"try-{secrets.token_hex(4)}.mp3"
+            try:
+                tts.speak(text, path, str(asked.get("voice") or "")[:200], str(asked.get("language") or data["language"]), str(asked.get("says") or "")[:5000])
+                return {"audio": "data:audio/mpeg;base64," + base64.b64encode(path.read_bytes()).decode()}
+            finally:
+                for left in (path, path.with_suffix(".json"), path.with_suffix(".part")):
+                    left.unlink(missing_ok=True)
         elif name == "run" and key:
             only = asked.get("only")
             start(key, str(asked.get("step")), [int(n) for n in only] if only else None)

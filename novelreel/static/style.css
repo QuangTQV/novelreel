@@ -27,3 +27,5 @@ label.check{align-self:end;font-weight:400}small,.note,.soft{color:var(--soft);f
 #toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);max-width:90vw;background:var(--ink);color:var(--paper);padding:10px 18px;border-radius:10px;z-index:5}#toast.bad{background:var(--bad);color:#fff}
 details{margin:10px 0}summary{cursor:pointer;font-weight:600}
 @media(max-width:760px){.scene,.person{grid-template-columns:1fr}.person img,.person .none{width:100%}}
+.doubt,.warn{background:color-mix(in srgb,#f5b301 16%,var(--card));border-radius:8px;padding:8px 12px;margin:8px 0;font-size:14px}
+.people{margin:12px 0}

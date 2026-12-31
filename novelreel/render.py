@@ -7,14 +7,17 @@ import os
 import random
 import re
 import subprocess
+from functools import lru_cache
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import cv2
 import imageio_ffmpeg
+import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from . import config, project, stop, tts
+from . import config, depth, effects, project, stop, tts
 
 log = logging.getLogger("novelreel.render")
 FPS = 30
@@ -23,6 +26,9 @@ PAUSE = 0.35  # nghỉ sau mỗi cảnh
 CHAPTER_PAUSE = 1.2
 FONTS = ("C:/Windows/Fonts/segoeuib.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
          "/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+LONG = 10  # giữ một tranh lâu hơn chừng này giây thì đổi góc máy
+SHIFT = 0.011  # tiền cảnh lệch hậu cảnh nhiều nhất chừng này bề ngang
+cv2.setNumThreads(1)  # đã chia việc theo từng khung hình
 QUIET = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -45,6 +51,9 @@ def seconds_of(path: Path) -> float:
 def voice_file(key: str, data: dict, scene: dict) -> Path:
     """Tên file theo nội dung: sửa lời, đổi giọng thì đọc lại, còn không thì dùng lại."""
     parts = [scene["voice"], data["voice"], data["language"], config.get("VOICE_ENGINE", "edge"), config.get("VOICE_SPEED", "+0")]
+    said, spans = tts.pronounce(scene["voice"], data.get("says", ""))
+    if spans:
+        parts.append(said)
     return project.folder(key) / "voice" / (hashlib.sha256("\0".join(parts).encode()).hexdigest()[:20] + ".mp3")
 
 
@@ -55,7 +64,7 @@ def speak(key: str) -> None:
     done = []
 
     def one(item):
-        tts.speak(item[1]["voice"], item[0], data["voice"], data["language"])
+        tts.speak(item[1]["voice"], item[0], data["voice"], data["language"], data.get("says", ""))
         done.append(1)
         log.info("Đang tạo giọng đọc %s/%s", len(done), len(todo))
 
@@ -151,8 +160,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 class Shot:
     """Một tranh trong một khoảng thời gian, kèm chuyển động chậm."""
 
-    def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int):
-        self.path, self.size, self.start, self.end, self.number, self.ready = path, size, start, end, number, None
+    def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int, effect: str = "", close: bool = False):
+        self.path, self.size, self.start, self.end, self.number, self.effect, self.close = path, size, start, end, number, effect, close
+        self.ready, self.near = None, None
 
     def prepare(self) -> None:
         width, height = self.size
@@ -166,38 +176,75 @@ class Shot:
             scale = min(width * 0.94 / picture.width, height * 0.94 / picture.height)
             front = picture.resize((round(picture.width * scale), round(picture.height * scale)), Image.LANCZOS)
             back.paste(front, ((width - front.width) // 2, (height - front.height) // 2))
-            self.ready, self.moves = back, ("in", "out")
+            self.ready, self.moves = np.asarray(back), ("in", "out")
         else:
             scale = fit * 1.12  # dư ra để lia mà không lộ mép
-            self.ready = picture.resize((round(picture.width * scale), round(picture.height * scale)), Image.LANCZOS)
+            self.near = depth.near(self.path)
+            self.ready = np.asarray(picture.resize((round(picture.width * scale), round(picture.height * scale)), Image.LANCZOS))
             self.moves = ("in", "right", "out", "left", "up", "in", "down", "out")
 
-    def frame(self, now: float) -> Image.Image:
+    def frame(self, now: float) -> np.ndarray:
         picture, (width, height) = self.ready, self.size
-        full = min(picture.width / width, picture.height / height)  # khung nhìn rộng nhất còn nằm trong tranh
+        tall, wide = picture.shape[:2]
+        full = min(wide / width, tall / height)  # khung nhìn rộng nhất còn nằm trong tranh
         move = self.moves[self.number % len(self.moves)]
         progress = min(1, max(0, (now - self.start) / (self.end - self.start + FADE)))
         progress = progress * progress * (3 - 2 * progress)
         zoom = 1.0
-        if move in ("in", "out"):
+        if self.close:
+            move, zoom = "close", 1.3 + 0.07 * progress
+        elif move in ("in", "out"):
             zoom = 1 + 0.09 * (progress if move == "in" else 1 - progress)
         elif len(self.moves) > 2:
             zoom = 1.08
-        w, h = width * full / zoom, height * full / zoom
-        x, y = (picture.width - w) / 2, (picture.height - h) / 2
+        ratio = full / zoom
+        room_x, room_y = wide - width * ratio, tall - height * ratio
+        x, y = room_x / 2, room_y / 2
+        if self.close:
+            at = depth.subject(self.near)
+            x, y = min(room_x, max(0, at[0] * wide - width * ratio / 2)), min(room_y, max(0, at[1] * tall - height * ratio * 0.42))
         if move in ("left", "right"):
             x *= 2 * (progress if move == "right" else 1 - progress)
         if move in ("up", "down"):
             y *= 2 * (progress if move == "down" else 1 - progress)
-        # Khung cắt là số thực nên chuyển động mượt, không rung từng điểm ảnh.
-        return picture.resize(self.size, Image.BILINEAR, box=(x, y, min(picture.width, x + w), min(picture.height, y + h)))
+        # Tọa độ là số thực nên chuyển động mượt, không rung từng điểm ảnh.
+        x, y = x + ratio / 2 - 0.5, y + ratio / 2 - 0.5
+        if self.near is None:
+            image = cv2.warpAffine(picture, np.float64([[ratio, 0, x], [0, ratio, y]]), self.size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+        else:
+            a, b = self.near.shape[1] / wide, self.near.shape[0] / tall
+            near = cv2.warpAffine(self.near, np.float64([[ratio * a, 0, x * a], [0, ratio * b, y * b]]), self.size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+            sway = (2 * progress - 1) * SHIFT * width * ratio * (1 if self.number % 2 else -1)
+            columns, rows = grid(width, height)
+            image = cv2.remap(picture, columns * np.float32(ratio) + np.float32(x) + (near - np.float32(0.5)) * np.float32(sway), rows * np.float32(ratio) + np.float32(y),
+                              cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+        return effects.add(image, self.effect, now)
+
+
+@lru_cache(maxsize=2)
+def grid(width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+    columns, rows = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
+    return columns, rows
+
+
+def framings(shots: list[Shot]) -> list[Shot]:
+    """Tranh phải giữ lâu thì xen toàn cảnh với cận cảnh cho đỡ đứng hình."""
+    out = []
+    for shot in shots:
+        length = shot.end - shot.start
+        with Image.open(shot.path) as opened:
+            shape = opened.width / opened.height * shot.size[1] / shot.size[0]
+        count = min(6, round(length / 6)) if length >= LONG and min(shape, 1 / shape) >= 0.6 else 1
+        for n in range(count):
+            out.append(Shot(shot.path, shot.size, shot.start + length * n / count, shot.start + length * (n + 1) / count, len(out), shot.effect, n % 2 == 1))
+    return out
 
 
 def frame_at(shots: list[Shot], index: int, now: float) -> bytes:
     image = shots[index].frame(now)
     since = now - shots[index].start
     if index and since < FADE:
-        image = Image.blend(shots[index - 1].frame(now), image, since / FADE)
+        image = cv2.addWeighted(shots[index - 1].frame(now), 1 - since / FADE, image, since / FADE, 0)
     return image.tobytes()
 
 
@@ -212,7 +259,7 @@ def frames(shots: list[Shot], total: int, workers: int):
                 while index + 1 < len(shots) and now >= shots[index].end:
                     index += 1
                 for shot in shots[max(0, index - 1):index + 1]:
-                    if not shot.ready:
+                    if shot.ready is None:
                         shot.prepare()
                 waiting.append((index, pool.submit(frame_at, shots, index, now)))
                 if len(waiting) >= workers * 3:
@@ -305,7 +352,8 @@ def render(key: str) -> Path:
         if shots and shots[-1].path == picture:
             shots[-1].end = item["start"] + item["length"]
         else:
-            shots.append(Shot(picture, size, item["start"], item["start"] + item["length"], len(shots)))
+            shots.append(Shot(picture, size, item["start"], item["start"] + item["length"], len(shots), item["scene"].get("effect", "")))
+    shots = framings(shots)
     lines, titles, named = [], [], {c["number"]: c["title"] for c in project.chapters(key)}
     room = 26 if data["shape"] == "tall" else 64
     room = room // 2 if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", data["scenes"][0]["voice"]) else room

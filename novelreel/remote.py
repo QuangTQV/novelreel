@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -158,11 +159,17 @@ def reason(folder: Path) -> str:
 
 def clean(job: dict) -> None:
     """Xóa notebook và dữ liệu do chính lô này tạo ra."""
-    for kind, name in (("kernels", job["kernel"]), ("datasets", job["dataset"])):
-        try:
-            cli(kind, "delete", name, "-y", timeout=60)
-        except (Exception, stop.Stopped):
-            log.debug("Chưa xóa được %s", name)
+    def work():
+        for kind, name in (("kernels", job["kernel"]), ("datasets", job["dataset"])):
+            try:
+                cli(kind, "delete", name, "-y", timeout=60)
+            except Exception:
+                log.debug("Chưa xóa được %s", name)
+
+    # Luồng riêng thì không bị lệnh Dừng ngắt, nên bấm Dừng giữa chừng vẫn dọn được.
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join()
 
 
 def run(key: str, items: list[dict], files: dict[str, bytes], people: dict[str, str], arrived) -> None:

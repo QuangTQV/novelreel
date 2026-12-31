@@ -11,6 +11,7 @@ from pathlib import Path
 from . import book, config
 
 MODES = {"full": "Đầy đủ (đọc nguyên văn)", "deep": "Review kĩ", "quick": "Review nhanh"}
+RIGHTS = {"own": "Truyện của tôi", "allowed": "Được tác giả cho phép", "free": "Hết bản quyền hoặc giấy phép mở", "none": "Chưa có phép, chỉ xem riêng"}
 SIZES = {"wide": (1920, 1080), "tall": (1080, 1920)}
 VOLUME = 450_000  # số ký tự của khoảng một tập light novel
 LOCK = threading.RLock()
@@ -74,7 +75,7 @@ def default_last(chapters: list[dict], first: int, mode: str) -> int:
 
 
 def create(source: Path, title: str = "", mode: str = "quick", shape: str = "wide", language: str = "tiếng Việt", translate: bool = False,
-           minutes: float = 0, first: int = 1, last: int = 0, notes: str = "", voice: str = "") -> str:
+           minutes: float = 0, first: int = 1, last: int = 0, notes: str = "", voice: str = "", spoil: str = "all", opinion: str = "", rights: str = "") -> str:
     if mode not in MODES or shape not in SIZES:
         raise ValueError("Chế độ hoặc khổ video không đúng")
     chapters, art, named = book.read(source)
@@ -91,8 +92,9 @@ def create(source: Path, title: str = "", mode: str = "quick", shape: str = "wid
     (base / "book.json").write_text(json.dumps(chapters, ensure_ascii=False), encoding="utf-8")
     _write(key, {"title": name, "mode": mode, "shape": shape, "language": " ".join(language.split())[:40] or "tiếng Việt", "translate": bool(translate),
                  "minutes": max(0, min(180, float(minutes or 0))), "first": first, "last": last, "notes": notes.strip()[:4000], "voice": voice.strip()[:80],
+                 "spoil": spoil if spoil in ("all", "hint", "none") else "all", "opinion": opinion.strip()[:3000], "rights": rights if rights in RIGHTS else "",
                  "created": time.time(), "chapters": [c["title"] for c in chapters], "art": [], "people": [], "places": [], "style": "",
-                 "summaries": {}, "scenes": []})
+                 "summaries": {}, "events": [], "scenes": []})
     for picture in art:
         add_art(key, picture)
     return key

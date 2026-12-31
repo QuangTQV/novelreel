@@ -11,11 +11,13 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import cv2
 import httpx
+import numpy as np
 import pytest
 from PIL import Image
 
-from novelreel import book, config, images, llm, project, remote, render, settings, stop, story, tts, web, worker
+from novelreel import book, config, depth, effects, images, llm, project, remote, render, settings, stop, story, tts, web, worker
 
 TEXT = """Chương 1: Cơn mưa
 Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
@@ -31,6 +33,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(config, "ENV", tmp_path / ".env")
     monkeypatch.setattr(images, "WAIT", 0)
+    monkeypatch.setattr(depth, "near", lambda path: None)
     monkeypatch.setattr(llm, "complete", lambda *a: pytest.fail("không được gọi AI thật"))
     web.STATE.update(running=False, key="", message="", error="", done="")
 
@@ -52,7 +55,7 @@ def fake_ai(monkeypatch, **answers):
     asked = []
 
     def complete(system, user, pictures=()):
-        kind = next(k for k, mark in (("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"),
+        kind = next(k for k, mark in (("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
                                       ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
         asked.append((kind, system, user, list(pictures)))
         reply = answers[kind]
@@ -73,7 +76,7 @@ def cutting(user):
 
 
 def silent_voice(monkeypatch, seconds=1.0):
-    def speak(text, path, voice="", language=""):
+    def speak(text, path, voice="", language="", says=""):
         render.ffmpeg("-f", "lavfi", "-i", f"sine=d={seconds}", "-f", "mp3", path)
         path.with_suffix(".json").write_text("[]", encoding="utf-8")
 
@@ -224,26 +227,81 @@ def test_edited_people_are_not_overwritten():
 def test_review_modes_write_a_script(tmp_path, monkeypatch, mode):
     def writing(user):
         goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
-        return {"scenes": [{"voice": "chữ " * (goal // 4), "image": "Lan", "people": ["Lan"]} for _ in range(4)]}
+        return {"scenes": [{"voice": "chữ " * (goal // 4), "from": 1, "to": 2, "image": "Lan", "people": ["Lan"]} for _ in range(4)]}
 
-    asked = fake_ai(monkeypatch, reading=READ, writing=writing)
+    asked = fake_ai(monkeypatch, reading=READ, writing=writing, checking={"problems": []})
     key = project.create(novel(tmp_path), mode=mode, minutes=2)
     story.script(key)
     assert len(project.load(key)["scenes"]) == 4
-    assert "Ngôi đền cổ hiện ra" in asked[-1][2]  # truyện ngắn thì đưa nguyên văn
+    assert "Ngôi đền cổ hiện ra" in next(u for kind, _, u, _ in asked if kind == "writing")  # truyện ngắn thì đưa nguyên văn
 
 
 def test_long_deep_review_is_written_in_sections(tmp_path, monkeypatch):
     def writing(user):
         goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
-        return {"scenes": [{"voice": "chữ " * goal, "image": "Lan"}]}
+        return {"scenes": [{"voice": "chữ " * goal, "image": "Lan", "from": 1, "to": 1}]}
 
-    asked = fake_ai(monkeypatch, reading=READ, writing=writing)
+    asked = fake_ai(monkeypatch, reading=READ, writing=writing, checking={"problems": []})
     text = "\n".join(f"Chương {n}: Tên\n" + "Câu chuyện tiếp diễn. " * 1000 for n in range(1, 5))
     key = project.create(novel(tmp_path, text), mode="deep", minutes=20)
     story.script(key)
     prompts = [u for kind, _, u, _ in asked if kind == "writing"]
     assert len(prompts) == 3 and "đoạn 1/3" in prompts[0] and "Kết bài" in prompts[-1] and "(chưa có)" not in prompts[1]
+
+
+def test_long_story_keeps_its_ending_and_its_turning_points(tmp_path, monkeypatch):
+    """Truyện dài: đoạn trích phải có mọi sự kiện không thể bỏ, và phần cuối không bị cắt khỏi mạch truyện."""
+    def reading(user):
+        n = int(re.search(r"\[(\d+)\] BƯỚC NGOẶT", user).group(1))
+        return {**READ, "summary": "Tóm tắt dài. " * 400 + "KẾT PHẦN", "events": [{"what": "Bước ngoặt", "from": n, "to": n, "kind": "turn", "weight": 3}, {"what": "hỏng", "from": "x", "to": None}]}
+
+    def writing(user):
+        goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
+        n = int(re.search(r"\[(\d+)\] BƯỚC NGOẶT", user).group(1))
+        return {"scenes": [{"voice": "chữ " * goal, "image": "Lan", "from": n, "to": n}]}
+
+    filler = "\n".join("Câu chuyện tiếp diễn không có gì lạ. " * 8 for _ in range(40))
+    text = "\n".join(f"Chương {n}: Tên\n{filler}\nBƯỚC NGOẶT {n}.\n{filler}" for n in range(1, 13))
+    asked = fake_ai(monkeypatch, reading=reading, writing=writing, checking={"problems": []}, shortening=lambda u: {"summary": f"Gộp {u.count('KẾT PHẦN')} phần"})
+    key = project.create(novel(tmp_path, text), mode="quick", minutes=2, last=12)
+    story.script(key)
+    prompt, data = next(u for kind, _, u, _ in asked if kind == "writing"), project.load(key)
+    assert all(f"BƯỚC NGOẶT {n}." in prompt for n in range(1, 13))
+    assert len(prompt) < story.SOURCE * 1.4 + story.OUTLINE
+    assert sum(int(n) for n in re.findall(r"Gộp (\d+) phần", prompt)) == len(data["summaries"])
+    assert data["scenes"][0]["at"] == 1 and data["scenes"][0]["chapter"] == 0
+    part, line = data["scenes"][0]["cite"][:2]
+    assert story.lines_of(story.parts(project.chapters(key))[part])[line - 1][1].startswith("BƯỚC NGOẶT 1.")
+
+
+def test_false_claims_are_fixed_only_with_a_real_quote(tmp_path, monkeypatch):
+    def writing(user):
+        goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
+        return {"scenes": [{"voice": f"Cảnh{n} " + "chữ " * (goal // 3), "from": 1, "to": 2, "image": "Lan", "people": ["Lan"]} for n in range(3)]}
+
+    def checking(user):
+        ids = [int(n) for n in re.findall(r"### Cảnh (\d+)", user)]
+        voice = "Lan lắc đầu, " + "chữ " * 125
+        return {"problems": [{"id": ids[0], "wrong": "Lan gật đầu", "quote": "Trời mưa rất to!", "voice": voice}, {"id": ids[1], "wrong": "bịa", "quote": "Câu này không có trong truyện", "voice": voice}, {"id": 999, "wrong": "lạ"}]}
+
+    fake_ai(monkeypatch, reading={**READ, "events": [{"what": "Vào đền", "from": 4, "to": 5, "weight": 3}]}, writing=writing, checking=checking)
+    key = project.create(novel(tmp_path), mode="deep", minutes=2, last=2)
+    story.script(key)
+    one, two, three = project.load(key)["scenes"]
+    assert one["voice"].startswith("Lan lắc đầu") and one["before"].startswith("Cảnh0") and "Đã sửa" in one["doubt"]
+    assert two["voice"].startswith("Cảnh1") and "Cần xem lại" in two["doubt"]
+    assert "doubt" not in three and project.load(key)["missed"] == ["Vào đền"]
+    web.save_scene(key, {"id": one["id"], "undo": True})
+    assert project.load(key)["scenes"][0]["voice"].startswith("Cảnh0")
+
+
+def test_looks_follow_the_story(tmp_path):
+    data = {"people": [{"name": "Lan", "aliases": [], "look": "black hair"}], "places": []}
+    lines = [(1, "a"), (5, "b"), (9, "c")]
+    story.note_events(data, 0, lines, {"changes": [{"name": "lan", "line": 2, "look": "red coat"}, {"name": "Lan", "line": 3, "look": "arm in a sling"}, {"name": "Lạ", "line": 1, "look": "x"}]})
+    lan = data["people"][0]
+    assert story.look_at(lan, 1) == "black hair" and "red coat" in story.look_at(lan, 5) and "sling" in story.look_at(lan, 30) and "red coat" not in story.look_at(lan, 30)
+    assert web.states("12: áo mới\nsai\n3:  mưa ") == [{"from": 3, "look": "mưa"}, {"from": 12, "look": "áo mới"}] and web.states(web.states("4: a")) == [{"from": 4, "look": "a"}]
 
 
 def test_translation_keeps_the_source(tmp_path, monkeypatch):
@@ -416,7 +474,85 @@ def test_motion_never_leaves_the_picture(tmp_path):
         shot.prepare()
         for now in (0, 2.5, 5.7):
             frame = shot.frame(now)
-            assert frame.size == (320, 180) and min(low for low, _ in frame.getextrema()) > 240
+            assert frame.shape == (180, 320, 3) and frame.min() > 240
+
+
+def test_near_and_far_move_apart(tmp_path, monkeypatch):
+    path = tmp_path / "a.png"
+    stripes = np.zeros((900, 1600, 3), np.uint8)
+    stripes[:, 400:420] = stripes[:, 1200:1220] = 255
+    cv2.imwrite(str(path), stripes)
+    near = np.zeros((90, 160), np.float32)
+    near[:, 80:] = 1  # nửa phải ở gần
+    monkeypatch.setattr(depth, "near", lambda path: near)
+    shot = render.Shot(path, (1600, 900), 0, 5, 0)
+    shot.prepare()
+
+    def gap(now):
+        row = shot.frame(now)[450, :, 0].astype(float)
+        middle = lambda a, b: float((row[a:b] * np.arange(a, b)).sum() / row[a:b].sum())
+        return middle(800, 1600) - middle(0, 800)
+
+    flat = render.Shot(path, (1600, 900), 0, 5, 0)
+    monkeypatch.setattr(depth, "near", lambda path: None)
+    flat.prepare()
+    zoomed = [gap(0), gap(5.7)]
+    shot = flat
+    assert abs((zoomed[1] - zoomed[0]) - (gap(5.7) - gap(0))) > 15
+
+
+def test_effects_move_smoothly_and_only_when_asked():
+    dark = np.full((180, 320, 3), 40, np.uint8)
+    assert effects.add(dark.copy(), "", 1).max() == 40
+    for name in effects.COUNT:
+        a, b = effects.add(dark.copy(), name, 1.0), effects.add(dark.copy(), name, 1.5)
+        assert (a != dark).any() and (a != b).any() and (a == effects.add(dark.copy(), name, 1.0)).all()
+    assert set(story.EFFECTS) == set(effects.COUNT)
+
+
+def test_long_pictures_get_a_close_view(tmp_path):
+    wide, tall = tmp_path / "w.jpg", tmp_path / "t.jpg"
+    wide.write_bytes(jpeg("teal", (1536, 864)))
+    tall.write_bytes(jpeg("teal", (800, 1200)))
+    shots = render.framings([render.Shot(wide, (320, 180), 0, 5, 0), render.Shot(wide, (320, 180), 5, 23, 1, "rain"), render.Shot(tall, (320, 180), 23, 50, 2)])
+    assert [s.close for s in shots] == [False, False, True, False, False] and shots[2].effect == "rain"
+    assert all(a.end == b.start for a, b in zip(shots, shots[1:])) and shots[-1].end == 50
+
+
+def test_names_are_said_one_way_and_shown_another():
+    said, spans = tts.pronounce("Kirito gặp Kirito-kun.", "Kirito = Ki ri tô\nsai dòng")
+    assert said == "Ki ri tô gặp Ki ri tô-kun."
+    words = [[w, n, n + 1] for n, w in enumerate("Ki ri tô gặp Ki ri tô kun".split())]
+    assert tts.restore(words, said, spans) == [["Kirito", 0, 3], ["gặp", 3, 4], ["Kirito", 4, 7], ["kun", 7, 8]]
+    assert tts.pronounce("Anna", "An = Ân")[1] == []
+
+
+@pytest.mark.parametrize("engine", ["google", "vieneu"])
+def test_voice_services_give_sentence_times(tmp_path, monkeypatch, engine):
+    sample = tmp_path / "s.wav"
+    render.ffmpeg("-f", "lavfi", "-i", "sine=d=2:r=24000", sample)
+    sent = []
+
+    def request(method, url, **more):
+        sent.append((method, url, more))
+        if engine == "google":
+            return httpx.Response(200, json={"audioContent": base64.b64encode(sample.read_bytes()).decode()}, request=httpx.Request(method, url))
+        return httpx.Response(200, content=sample.read_bytes(), request=httpx.Request(method, url))
+
+    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(httpx, "post", lambda url, **more: request("POST", url, **more))
+    monkeypatch.setenv("VOICE_ENGINE", engine)
+    monkeypatch.setenv("GOOGLE_TTS_KEY", "bi-mat")
+    text = "Trời mưa rất to và gió thổi mạnh qua cánh đồng vắng lặng đêm ấy. Lan chạy thật nhanh về phía ngôi đền cổ ở giữa khu rừng già."
+    tts.speak(text, tmp_path / "v.mp3", "vi-VN-NamMinhNeural")
+    words = json.loads((tmp_path / "v.json").read_text(encoding="utf-8"))
+    assert len(sent) == 2 and next(w for w in words if w[0] == "Lan")[1] == pytest.approx(2 + tts.GAP, abs=0.1)
+    assert render.seconds_of(tmp_path / "v.mp3") == pytest.approx(4 + 2 * tts.GAP, abs=0.15) and not list(tmp_path.glob("*.piece"))
+    body = sent[0][2]["json"]
+    if engine == "google":
+        assert body["voice"] == {"languageCode": "vi-VN", "name": "vi-VN-Chirp3-HD-Charon"} and "bi-mat" not in sent[0][1]
+    else:
+        assert body["response_format"] == "wav" and "voice" not in body
 
 
 # --- web ---

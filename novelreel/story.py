@@ -20,6 +20,7 @@ PICTURE = """Cách viết "image": bằng tiếng Anh, 25-60 từ, tả MỘT kh
 Gọi nhân vật bằng đúng tên trong hồ sơ. Không viết lời thoại, không yêu cầu chữ trong tranh. Đổi góc máy và cỡ cảnh giữa các cảnh liền nhau.
 Cảnh bạo lực hoặc nhạy cảm thì tả gián tiếp (bóng đổ, nét mặt, hậu quả), không máu me, không khỏa thân.
 "people": tên các nhân vật NHÌN THẤY trong tranh, đúng như trong hồ sơ, thường 1-2 người chính, tối đa 3 vì càng đông càng dễ vẽ lẫn. "place": tên nơi chốn trong hồ sơ hoặc "".
+"effect": chỉ khi cảnh đúng là như vậy: "rain" mưa, "snow" tuyết, "petals" hoa rơi, "embers" lửa hoặc chiến trận, "dust" bụi sáng yên tĩnh; không thì "".
 "original": số của một tranh gốc nếu tranh đó vẽ đúng khoảnh khắc này, không thì 0. Mỗi tranh gốc chỉ dùng một lần."""
 
 
@@ -94,11 +95,68 @@ def merge(known: list[dict], fresh: list, fields: tuple) -> None:
 READING = f"""Bạn đọc tiểu thuyết để chuẩn bị làm video có tranh minh họa. {DATA}
 Trả về JSON:
 {{"summary": "tóm tắt phần này theo đúng thứ tự diễn biến, 250-500 chữ: ai làm gì, vì sao, kết quả, bước ngoặt, câu thoại đáng nhớ",
+"events": [{{"what": "sự kiện, một câu", "from": số dòng đầu, "to": số dòng cuối, "kind": "setup" (cài cắm), "turn" (bước ngoặt), "payoff" (hé lộ, kết quả) hoặc "", "weight": 1 đến 3, 3 là không thể bỏ}}],
+"changes": [{{"name": "nhân vật", "line": số dòng, "look": "ngoại hình MỚI từ lúc này, bằng tiếng Anh: outfit, injury, hair, age", "why": "lý do, vài chữ"}}],
 "people": [{{"name": "tên chính thức", "aliases": ["cách gọi khác"], "look": "ngoại hình bằng tiếng Anh: gender, age, hair, eyes, build, clothing, distinctive marks",
 "role": "vai trò và quan hệ", "address": "tự xưng và gọi người khác thế nào"}}],
 "places": [{{"name": "nơi chốn", "look": "tả bằng tiếng Anh: architecture, colors, mood"}}]}}
+Mỗi dòng truyện có số trong ngoặc vuông. "events": 5-15 sự kiện theo thứ tự. "changes": chỉ khi ngoại hình khác hồ sơ và kéo dài qua nhiều cảnh (đổi trang phục, bị thương, cắt tóc, lớn lên, biến hình, hoặc trở lại như cũ); không có thì để [].
 Chỉ ghi nhân vật và nơi chốn đáng vẽ. Người đã có trong hồ sơ thì dùng lại đúng tên, chỉ ghi khi có thông tin mới.
 "look" chỉ ghi điều truyện có nói; điều chưa nói mà cần để vẽ thì chọn hợp lý và ghi "(assumed)"."""
+
+
+HEADING = re.compile(r"## Chương (\d+): ")
+
+
+def lines_of(text: str) -> list[tuple[int, str]]:
+    """[(chương, dòng)] của một phần truyện, bỏ dòng trống và tiêu đề."""
+    out, chapter = [], 0
+    for line in text.split("\n"):
+        if found := HEADING.match(line):
+            chapter = int(found.group(1))
+        elif line.strip():
+            out.append((chapter, line.strip()))
+    return out
+
+
+def numbered(lines: list[tuple[int, str]]) -> str:
+    """Đánh số từng dòng, ghi tên chương mỗi khi sang chương."""
+    out, last = [], None
+    for n, (chapter, line) in enumerate(lines, 1):
+        if chapter != last:
+            out.append(f"(chương {chapter})")
+            last = chapter
+        out.append(f"[{n}] {line}")
+    return "\n".join(out)
+
+
+def _number(value, low: int, high: int) -> int:
+    try:
+        return min(high, max(low, int(value)))
+    except (TypeError, ValueError):
+        return low
+
+
+def note_events(p: dict, part: int, lines: list, reply: dict) -> None:
+    """Lưu sự kiện kèm vị trí trong nguyên văn, và ngoại hình thay đổi từ chương nào."""
+    for e in reply.get("events") if isinstance(reply.get("events"), list) else []:
+        if isinstance(e, dict) and str(e.get("what") or "").strip():
+            first = _number(e.get("from"), 1, len(lines))
+            p.setdefault("events", []).append({"part": part, "from": first, "to": min(_number(e.get("to"), first, len(lines)), first + 40), "what": str(e["what"])[:300],
+                                               "kind": e.get("kind") if e.get("kind") in ("setup", "turn", "payoff") else "", "weight": _number(e.get("weight"), 1, 3)})
+    names = {_same(n): q for q in p["people"] for n in (q["name"], *q.get("aliases", []))}
+    for c in reply.get("changes") if isinstance(reply.get("changes"), list) else []:
+        person = names.get(_same(c.get("name"))) if isinstance(c, dict) else None
+        if person and str(c.get("look") or "").strip():
+            chapter, states = lines[_number(c.get("line"), 1, len(lines)) - 1][0], person.setdefault("states", [])
+            states[:] = sorted([s for s in states if s["from"] != chapter] + [{"from": chapter, "look": " ".join(str(c["look"]).split())[:300]}], key=lambda s: s["from"])
+
+
+def look_at(person: dict, chapter: int) -> str:
+    """Ngoại hình ở một chương: phần cố định, cộng thay đổi gần nhất trước đó."""
+    now = [s for s in person.get("states", []) if s["from"] <= chapter] if chapter else []
+    base = person.get("look", "")
+    return f"{base}. At this point in the story: {now[-1]['look']}" if now else base
 
 
 def read(key: str) -> None:
@@ -109,16 +167,18 @@ def read(key: str) -> None:
         if str(n) in data["summaries"]:
             continue
         log.info("AI đang đọc truyện, phần %s/%s", n + 1, len(texts))
-        known = "\n".join(f"- {p['name']} ({', '.join(p.get('aliases', []))}): {p.get('look', '')}" for p in data["people"])
+        known = "\n".join(f"- {p['name']} ({', '.join(p.get('aliases', []))}): {look_at(p, 10 ** 9)}" for p in data["people"])
+        lines = lines_of(text)
         before = data["summaries"].get(str(n - 1), "")
         reply = ask(READING, f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nHồ sơ đã có:\n{known or '(trống)'}\n\n"
                              f"Nơi chốn đã có: {', '.join(p['name'] for p in data['places']) or '(trống)'}\n\nPhần trước: {before or '(đây là phần đầu)'}\n\n"
-                             f"<truyen>\n{text}\n</truyen>", lambda d: d["summary"].strip() or _bad("thiếu summary"))
+                             f"<truyen>\n{numbered(lines)}\n</truyen>", lambda d: d["summary"].strip() or _bad("thiếu summary"))
 
         def change(p):
             p["summaries"][str(n)] = reply["summary"].strip()
             merge(p["people"], reply.get("people"), ("aliases", "look", "role", "address"))
             merge(p["places"], reply.get("places"), ("look",))
+            note_events(p, n, lines, reply)
 
         project.edit(key, change)
 
@@ -206,7 +266,8 @@ def match(data: dict) -> None:
 
 def bible(data: dict) -> str:
     people = "\n".join(f"- {p['name']}{' (còn gọi: ' + ', '.join(p['aliases']) + ')' if p.get('aliases') else ''}: {p.get('role', '')}. "
-                       f"Xưng hô: {p.get('address') or 'chưa rõ'}. Ngoại hình: {p.get('look', '')}" for p in data["people"])
+                       f"Xưng hô: {p.get('address') or 'chưa rõ'}. Ngoại hình: {p.get('look', '')}"
+                       + "".join(f"\n  từ chương {s['from']}: {s['look']}" for s in p.get("states", [])) for p in data["people"])
     places = "\n".join(f"- {p['name']}: {p.get('look', '')}" for p in data["places"])
     used = {s.get("original") for s in data["scenes"]}
     art = "\n".join(f"- Tranh {a['id']}: {a['about']}" for a in data["art"] if a["about"] and not a.get("made") and not a.get("text") and a["id"] not in used)
@@ -221,19 +282,23 @@ def seconds() -> float:
         return 9.0
 
 
-def scene(data: dict, raw: dict, voice: str, chapter: int = 0) -> dict:
+EFFECTS = ("rain", "snow", "petals", "embers", "dust")
+
+
+def scene(data: dict, raw: dict, voice: str, chapter: int = 0, at: int = 0) -> dict:
     """Cảnh sạch từ câu trả lời của AI; tên lạ và tranh gốc không có thật bị bỏ."""
     names = {_same(n): p["name"] for p in data["people"] for n in (p["name"], *p.get("aliases", []))}
     people = list(dict.fromkeys(names[_same(w)] for w in raw.get("people") or [] if isinstance(w, str) and _same(w) in names))[:4]
     original = raw.get("original") if raw.get("original") in {a["id"] for a in data["art"]} - {s.get("original") for s in data["scenes"]} else 0
     data["next"] = data.get("next", 0) + 1
     return {"id": data["next"], "voice": voice.strip(), "image": " ".join(str(raw.get("image") or "").split())[:900], "people": people,
-            "place": str(raw.get("place") or "")[:80], "original": original, "picture": "", "chapter": chapter, "error": ""}
+            "place": str(raw.get("place") or "")[:80], "original": original, "picture": "", "chapter": chapter, "at": at or chapter,
+            "effect": raw.get("effect") if raw.get("effect") in EFFECTS else "", "error": ""}
 
 
 CUTTING = f"""Bạn chia nguyên văn tiểu thuyết thành các cảnh để vẽ tranh minh họa cho sách nói. {DATA}
 Các câu đã được đánh số. Bạn KHÔNG viết lại câu nào, chỉ quyết định mỗi cảnh kết thúc ở câu số mấy.
-Trả về JSON: {{"scenes": [{{"to": số câu cuối của cảnh, "image": "...", "people": [], "place": "", "original": 0}}]}}
+Trả về JSON: {{"scenes": [{{"to": số câu cuối của cảnh, "image": "...", "people": [], "place": "", "effect": "", "original": 0}}]}}
 Các cảnh nối tiếp nhau, cảnh cuối phải kết thúc đúng ở câu cuối cùng. Đổi cảnh khi đổi nơi, đổi người nói chính, đổi hành động hoặc cảm xúc.
 {PICTURE}"""
 
@@ -326,7 +391,8 @@ và xen nhận xét ngắn về ý nghĩa, điểm hay, điểm dở. Dẫn lạ
 }
 SCRIPT = f"""Chỉ kể điều có trong tư liệu, không bịa tình tiết. Viết bằng {{language}}, văn nói, câu ngắn, dễ nghe khi đọc thành tiếng. Giữ đúng tên và xưng hô trong hồ sơ.
 Diễn đạt bằng lời của bạn, không chép nguyên đoạn dài của truyện. {DATA}
-Trả về JSON: {{{{"scenes": [{{{{"voice": "lời bình của cảnh, 1-3 câu", "image": "...", "people": [], "place": "", "original": 0}}}}]}}}}
+Trả về JSON: {{{{"scenes": [{{{{"voice": "lời bình của cảnh, 1-3 câu", "from": số dòng đầu, "to": số dòng cuối, "image": "...", "people": [], "place": "", "effect": "", "original": 0}}}}]}}}}
+"from", "to": những dòng tư liệu mà lời bình dựa vào, tối đa 30 dòng. Lời nhận xét chung thì ghi dòng liên quan nhất.
 {PICTURE}"""
 
 
@@ -339,44 +405,172 @@ def default_minutes(mode: str, summaries: int) -> float:
     return 2.5 if mode == "quick" else min(25, max(8, 4 + 2 * summaries))
 
 
-def write(key: str) -> None:
-    """Review nhanh hoặc kĩ. Bài dài được viết theo từng đoạn, mỗi đoạn bám một phần truyện."""
+SPOIL = {"all": "Được kể cả kết truyện và mọi bí mật.", "hint": "Không nói thẳng kết truyện và bí mật lớn nhất, chỉ gợi mở để người xem tự tìm đọc.",
+         "none": "Tuyệt đối không tiết lộ bước ngoặt lớn, bí mật hay kết truyện; chỉ giới thiệu tình huống, nhân vật và không khí."}
+SOURCE = 60000  # số ký tự nguyên văn đưa AI cho mỗi lượt viết
+OUTLINE = 40000
+
+SHORTENING = """Bạn rút gọn các bản tóm tắt nối tiếp nhau của một tiểu thuyết. Giữ đúng thứ tự, tên, nguyên nhân, kết quả, mọi bước ngoặt và kết cục. Không thêm gì mới.
+Trả về JSON: {"summary": "bản gộp, tối đa 500 chữ"}"""
+
+
+def outline(key: str) -> str:
+    """Mạch toàn truyện. Truyện dài thì gộp các bản tóm tắt thành từng chặng, không cắt bỏ phần cuối."""
     data = project.load(key)
     summaries = [data["summaries"][str(n)] for n in range(len(data["summaries"]))]
-    minutes = data["minutes"] or default_minutes(data["mode"], len(summaries))
-    words = round(minutes * 190)
-    count = 1 if data["mode"] == "quick" else min(max(1, round(words / SECTION)), max(1, len(summaries)))
+    pieces, level = [f"Phần {n}: {s}" for n, s in enumerate(summaries, 1)], 0
+    while sum(map(len, pieces)) > OUTLINE and len(pieces) > 1 and level < 3:
+        level += 1
+        groups: list[list[str]] = []
+        for piece in pieces:
+            if groups and len(groups[-1]) < 10 and sum(map(len, groups[-1])) + len(piece) <= READ:
+                groups[-1].append(piece)
+            else:
+                groups.append([piece])
+        shorter = []
+        for n, group in enumerate(groups):
+            name = f"{level}-{n}"
+            saved = project.load(key).get("digest", {}).get(name)
+            if not saved:
+                log.info("AI đang gộp mạch truyện %s/%s", n + 1, len(groups))
+                saved = ask(SHORTENING, "\n\n".join(group), lambda d: d["summary"].strip() or _bad("thiếu summary"))["summary"].strip()
+                project.edit(key, lambda p: p.setdefault("digest", {}).update({name: saved}))
+            shorter.append(f"Chặng {n + 1}: {saved}")
+        pieces = shorter
+    return "\n\n".join(pieces)
+
+
+def evidence(data: dict, texts: list[str], first: int, last: int) -> tuple[list[tuple[int, str]], list[tuple[int, int]]]:
+    """Nguyên văn cho một lượt viết: ([(chương, dòng)], [(phần, số dòng gốc)]). Vừa thì lấy hết; dài quá thì lấy quanh các sự kiện, quan trọng trước."""
+    parts_ = {n: lines_of(texts[n]) for n in range(first, last)}
+    size = sum(len(line) for lines in parts_.values() for _, line in lines)
+    events = [e for e in data.get("events", []) if first <= e["part"] < last]
+    chosen: set[tuple[int, int]] = set()
+    if size <= SOURCE or not events:
+        chosen = {(n, i) for n, lines in parts_.items() for i in range(len(lines))}
+    room = SOURCE
+    for e in sorted(events, key=lambda e: (-e["weight"], e["kind"] == "")) if size > SOURCE else []:
+        lines = parts_[e["part"]]
+        fresh = {(e["part"], i) for i in range(max(0, e["from"] - 2), min(len(lines), e["to"] + 1))} - chosen
+        cost = sum(len(lines[i][1]) for _, i in fresh)
+        if cost <= room:
+            room -= cost
+            chosen |= fresh
+    where = sorted(chosen)
+    if size > SOURCE and not events:  # dự án cũ chưa có vị trí sự kiện: lấy đều từng phần
+        step = -(-size // SOURCE)
+        where = [w for w in where if w[1] % step == 0]
+    return [parts_[n][i] for n, i in where], [(n, i + 1) for n, i in where]
+
+
+def write(key: str) -> None:
+    """Review nhanh hoặc kĩ. Bài dài được viết theo từng đoạn, mỗi đoạn bám nguyên văn của một phần truyện."""
+    data = project.load(key)
+    total = len(data["summaries"])
+    words = round((data["minutes"] or default_minutes(data["mode"], total)) * 190)
+    count = 1 if data["mode"] == "quick" else min(max(1, round(words / SECTION)), max(1, total))
     texts = parts(project.chapters(key))
-    outline = "\n\n".join(f"Phần {n}: {s}" for n, s in enumerate(summaries, 1))
+    story_line = outline(key)
+    extra = "\n" + SPOIL.get(data.get("spoil"), SPOIL["all"])
+    if data.get("opinion"):
+        extra += f"\nĐây là nhận xét của chính người làm video, hãy đưa vào đúng chỗ bằng giọng ngôi thứ nhất, giữ nguyên ý: <nhanxet>{data['opinion']}</nhanxet>"
     for n in range(data.get("cut", 0), count):
         log.info("AI đang viết kịch bản %s/%s", n + 1, count)
         data = project.load(key)
-        first, last = n * len(summaries) // count, (n + 1) * len(summaries) // count
-        raw = "\n\n".join(texts[first:last])
-        # Truyện ngắn thì đưa nguyên văn để kể đúng chi tiết; dài quá thì dùng bản tóm tắt.
-        source = raw if len(raw) <= 2 * READ else "\n\n".join(summaries[first:last])
+        first, last = n * total // count, (n + 1) * total // count
+        lines, places = evidence(data, texts, first, last)
+        events = "\n".join(f"- {'(không thể bỏ) ' if e['weight'] == 3 else ''}{e['what']}" for e in data.get("events", []) if first <= e["part"] < last and (data["mode"] == "deep" or e["weight"] == 3))
         goal = round(words / count)
         pictures = max(3, round(goal / 190 * 60 / seconds()))
 
         def check(reply):
-            total = sum(length(s["voice"]) for s in reply["scenes"])
-            if not goal * 0.6 <= total <= goal * 1.5:
-                raise ValueError(f"lời bình dài {total} chữ, cần khoảng {goal} chữ")
+            size = sum(length(s["voice"]) for s in reply["scenes"])
+            if not goal * 0.6 <= size <= goal * 1.5:
+                raise ValueError(f"lời bình dài {size} chữ, cần khoảng {goal} chữ")
             if any(not str(s.get("image") or "").strip() for s in reply["scenes"]):
                 raise ValueError("có cảnh thiếu image")
+            if sum(1 <= _number(s.get("from"), 0, 10 ** 9) <= len(lines) for s in reply["scenes"]) < len(reply["scenes"]) * 0.8:
+                raise ValueError(f"mỗi cảnh cần from, to là số dòng tư liệu, từ 1 đến {len(lines)}")
 
         spoken = " ".join(s["voice"] for s in data["scenes"])[-900:]
         where = "" if count == 1 else f"Đây là đoạn {n + 1}/{count} của video. " + ("Mở đầu thật cuốn. " if not n else "Viết tiếp liền mạch, không giới thiệu lại. ") + \
             ("Kết bài bằng nhận định chung và một câu hỏi cho người xem." if n == count - 1 else "Chưa kết bài.")
-        reply = ask(WRITING[data["mode"]] + "\n" + SCRIPT.format(language=data["language"]),
-                    f"{bible(data)}\n\nMạch toàn truyện:\n{outline[:60000]}\n\n{where}\nLời bình ngay trước: {spoken or '(chưa có)'}\n\n"
-                    f"Viết khoảng {goal} chữ, chia khoảng {pictures} cảnh.\n\n<truyen>\n{source}\n</truyen>", check)
+        reply = ask(WRITING[data["mode"]] + "\n" + SCRIPT.format(language=data["language"]) + extra,
+                    f"{bible(data)}\n\nMạch toàn truyện:\n{story_line}\n\nSự kiện chính của đoạn này:\n{events or '(tự chọn)'}\n\n{where}\nLời bình ngay trước: {spoken or '(chưa có)'}\n\n"
+                    f"Viết khoảng {goal} chữ, chia khoảng {pictures} cảnh.\n\n<truyen>\n{numbered(lines)}\n</truyen>", check)
 
         def change(p):
-            p["scenes"] += [scene(p, raw, str(raw["voice"])) for raw in reply["scenes"] if re.search(r"\w", str(raw["voice"]))]
+            for raw in reply["scenes"]:
+                if not re.search(r"\w", str(raw["voice"])):
+                    continue
+                a = _number(raw.get("from"), 1, len(lines))
+                b = min(_number(raw.get("to"), a, len(lines)), a + 29)
+                made = scene(p, raw, str(raw["voice"]), at=lines[a - 1][0])
+                made["cite"] = [*places[a - 1], *places[b - 1]]  # phần, dòng đầu, phần, dòng cuối trong nguyên văn
+                p["scenes"].append(made)
             p["cut"] = n + 1
 
         project.edit(key, change)
+
+
+CHECKING = f"""Bạn đối chiếu lời bình của một video kể truyện với nguyên văn. {DATA}
+Với từng cảnh, tách lời bình thành từng ý rồi tìm ý SAI so với tư liệu: sai người, sai nguyên nhân, sai kết quả, sai thứ tự, hoặc chi tiết không có ở đoạn trích lẫn mạch truyện.
+Không bắt lỗi nhận xét, cảm nghĩ, câu hỏi, cách nói tóm gọn hay điều suy ra hợp lý.
+Trả về JSON: {{{{"problems": [{{{{"id": số cảnh, "wrong": "ý sai, ngắn gọn", "quote": "chép đúng một câu trong đoạn trích cho thấy điều đó, hoặc để trống nếu là chi tiết không có", "voice": "lời bình của cả cảnh sau khi sửa, bằng {{language}}, giữ giọng văn và độ dài"}}}}]}}}}. Không có lỗi thì {{{{"problems": []}}}}."""
+
+
+def cited(texts: list[str], cite: list[int], around: int = 3) -> str:
+    """Đoạn nguyên văn mà một cảnh dựa vào, thêm vài dòng trước và sau."""
+    out = []
+    for n in range(cite[0], min(cite[2], cite[0] + 2) + 1):
+        lines = lines_of(texts[n]) if n < len(texts) else []
+        a = max(0, cite[1] - 1 - around) if n == cite[0] else 0
+        b = cite[3] + around if n == cite[2] else len(lines)
+        out += [line for _, line in lines[a:b]]
+    return "\n".join(out)[:5000]
+
+
+def verify(key: str) -> None:
+    """Đối chiếu từng cảnh review với nguyên văn. Lỗi có trích dẫn thật thì sửa luôn, còn lại chỉ đánh dấu cho người dùng xem."""
+    texts, story_line = parts(project.chapters(key)), outline(key)
+    plain = lambda t: re.sub(r"\W+", "", t).lower()
+    while True:
+        data = project.load(key)
+        batch = [s for s in data["scenes"] if s.get("cite") and not s.get("checked")][:10]
+        if not batch:
+            break
+        log.info("AI đang đối chiếu lời bình với truyện, còn %s cảnh", sum(bool(s.get("cite")) and not s.get("checked") for s in data["scenes"]))
+        sources = {s["id"]: cited(texts, s["cite"]) for s in batch}
+        body = "\n\n".join(f"### Cảnh {s['id']}\nLời bình: {s['voice']}\nĐoạn trích:\n<truyen>\n{sources[s['id']]}\n</truyen>" for s in batch)
+        reply = ask(CHECKING.format(language=data["language"]), f"{bible(data)}\n\nMạch toàn truyện:\n{story_line}\n\n{body}", lambda d: isinstance(d["problems"], list) or _bad("thiếu problems"))
+        found = {p["id"]: p for p in reply["problems"] if isinstance(p, dict) and p.get("id") in sources and str(p.get("wrong") or "").strip()}
+
+        def change(p):
+            for s in p["scenes"]:
+                if s["id"] not in sources:
+                    continue
+                s["checked"] = True
+                if not (problem := found.get(s["id"])):
+                    continue
+                quote, better = plain(str(problem.get("quote") or "")), str(problem.get("voice") or "").strip()
+                proven = len(quote) >= 12 and quote in plain(sources[s["id"]])
+                if proven and 0.4 < len(better) / max(1, len(s["voice"])) < 1.8:
+                    s["before"], s["voice"] = s["voice"], better
+                    s["doubt"] = f"Đã sửa theo truyện: {str(problem['wrong'])[:250]}"
+                else:
+                    s["doubt"] = f"Cần xem lại: {str(problem['wrong'])[:250]}"
+
+        project.edit(key, change)
+    project.edit(key, lambda p: p.update(missed=missed(p)))
+
+
+def missed(data: dict) -> list[str]:
+    """Bước ngoặt không thể bỏ mà không cảnh nào dựa vào. Chỉ xét review kĩ được kể hết, vì bản nhanh và bản giấu kết cố ý lược bớt."""
+    if data["mode"] != "deep" or data.get("spoil", "all") != "all":
+        return []
+    spans = [((c[0], c[1]), (c[2], c[3])) for s in data["scenes"] if (c := s.get("cite"))]
+    return [e["what"] for e in data.get("events", []) if e["weight"] == 3
+            and not any(a <= (e["part"], e["to"]) and (e["part"], e["from"]) <= b for a, b in spans)][:12]
 
 
 def prepare(key: str) -> None:
@@ -389,7 +583,11 @@ def script(key: str) -> None:
     prepare(key)
     data = project.load(key)
     if not data.get("scripted"):
-        (cut if data["mode"] == "full" else write)(key)
+        if data["mode"] == "full":
+            cut(key)
+        else:
+            write(key)
+            verify(key)
         project.edit(key, lambda p: p.update(scripted=True))
 
 
@@ -430,7 +628,7 @@ def reuse(key: str) -> None:
 def restart(key: str) -> None:
     """Bỏ kịch bản cũ để viết lại, ví dụ sau khi sửa hồ sơ."""
     def change(p):
-        p.update(scenes=[], cut=0, scripted=False)
+        p.update(scenes=[], cut=0, scripted=False, missed=[])
 
     project.edit(key, change)
 

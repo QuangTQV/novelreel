@@ -16,7 +16,16 @@ function overview() {
     f("shape", "Khổ video", el("select", {}, [["wide", "Ngang 16:9"], ["tall", "Dọc 9:16"]].map(([k, v]) => el("option", {value: k, selected: k === P.shape}, v)))),
     f("language", "Ngôn ngữ lời đọc", el("input", {value: P.language})),
     f("voice", "Giọng đọc", el("input", {value: P.voice, placeholder: voices?.default || "mặc định", "list": "voices"})),
+    el("button", {onclick: ev => during(ev.target, async () => {
+      const get = n => form.querySelector(`[name=${n}]`).value;
+      const {audio} = await post("/try-voice/" + P.key, {voice: get("voice"), language: get("language"), says: get("says")});
+      await new Audio(audio).play();
+    })}, "Nghe thử giọng"),
+    el("label", {className: "wide"}, "Cách đọc tên riêng, mỗi dòng một tên (phụ đề vẫn hiện tên gốc)", Object.assign(el("textarea", {rows: 2, value: P.says || "", placeholder: "Kirito = Ki ri tô"}), {name: "says"})),
     el("label", {className: "wide"}, "Nét vẽ (tiếng Anh, AI tự tả theo tranh gốc)", Object.assign(el("input", {value: P.style}), {name: "style"})),
+    P.mode !== "full" && f("spoil", "Kết truyện", el("select", {}, [["all", "Kể hết"], ["hint", "Chỉ gợi mở"], ["none", "Giấu hoàn toàn"]].map(([k, v]) => el("option", {value: k, selected: k === (P.spoil || "all")}, v)))),
+    f("rights", "Quyền dùng truyện", el("select", {}, [["", "Chưa chọn"], ...Object.entries(P.rightsNames)].map(([k, v]) => el("option", {value: k, selected: k === (P.rights || "")}, v)))),
+    P.mode !== "full" && el("label", {className: "wide"}, "Nhận xét của bạn, AI sẽ đưa vào video", Object.assign(el("textarea", {rows: 2, value: P.opinion || ""}), {name: "opinion"})),
     el("label", {className: "wide"}, "Ghi chú cho AI", Object.assign(el("textarea", {rows: 2, value: P.notes}), {name: "notes"})),
     el("datalist", {id: "voices"}, (voices?.voices || []).map(v => el("option", {value: v.name}, v.gender === "Male" ? "nam" : "nữ"))),
     el("button", {onclick: ev => during(ev.target, async () => {
@@ -31,6 +40,9 @@ function overview() {
   return [el("h1", {}, P.title),
     el("p", {className: "soft"}, `${e.characters.toLocaleString("vi")} ký tự, AI đọc ${e.parts} lượt (đã đọc ${P.read}). Video khoảng ${e.minutes} phút, ${e.pictures} tranh.` +
       (done ? ` Còn phải vẽ ${e.left} tranh${e.left ? money : ""}.` : "") + (e.source ? ` Nguồn vẽ: ${e.source}.` : "")),
+    P.waiting && el("p", {className: "soft"}, "Có một lô tranh đang chờ trên Kaggle. Bấm Vẽ tranh còn thiếu để lấy về."),
+    P.missed?.length > 0 && el("details", {className: "warn"}, el("summary", {}, `Có thể còn thiếu ${P.missed.length} bước ngoặt`), el("ul", {}, P.missed.map(m => el("li", {}, m)))),
+    P.advice.length > 0 && el("details", {className: "warn"}, el("summary", {}, "Trước khi đăng"), el("ul", {}, P.advice.map(m => el("li", {}, m)))),
     !e.source && el("p", {className: "bad"}, "Chưa có nguồn vẽ tranh. ", el("a", {href: "/settings"}, "Dán khóa trong Cài đặt"), ", hoặc tự đưa ảnh vào từng cảnh."),
     el("p", {className: "row"}, go("1. Đọc truyện, xem tranh", "prepare"), done ? el("button", {onclick: ev => confirm("Bỏ kịch bản và tranh hiện tại để viết lại?") && run("again")(ev)}, "2. Viết lại kịch bản") : go("2. Viết kịch bản", "script"),
       go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go("4. Dựng video", "render"), go("Làm hết các bước", "all", true)),
@@ -54,6 +66,7 @@ function people() {
     const card = el("div", {className: "person"}, see, el("div", {},
       el("input", {value: p.name, "aria-label": "Tên", oninput: e => mine.name = e.target.value}),
       el("textarea", {rows: 3, value: p.look || "", placeholder: "Ngoại hình (tiếng Anh)", "aria-label": "Ngoại hình", oninput: e => mine.look = e.target.value}),
+      el("textarea", {rows: 2, value: (p.states || []).map(s => `${s.from}: ${s.look}`).join("\n"), placeholder: "Đổi ngoại hình, ví dụ\n12: school uniform, bandaged arm", "aria-label": "Ngoại hình đổi từ chương", oninput: e => mine.states = e.target.value}),
       el("input", {value: p.address || "", placeholder: "Xưng hô", "aria-label": "Xưng hô", oninput: e => mine.address = e.target.value}),
       el("select", {"aria-label": "Tranh mẫu", onchange: e => { mine.art = +e.target.value || null; show(); }}, el("option", {value: ""}, "chọn tranh mẫu"),
         P.art.map(a => el("option", {value: a.id, selected: a.id === p.art}, `Tranh ${a.id}${a.name ? " " + a.name : ""}${a.who.length ? " (" + a.who.join(", ") + ")" : ""}`))),
@@ -90,13 +103,17 @@ function sceneCard(s, n) {
       s.error && el("p", {className: "bad"}, s.error),
       el("select", {"aria-label": "Dùng tranh gốc", onchange: e => during(null, async () => { await save({original: +e.target.value}); await one(s.id); })}, el("option", {value: 0}, "dùng tranh gốc..."),
         P.art.map(a => el("option", {value: a.id, selected: a.id === s.original}, `Tranh ${a.id} ${a.who.join(", ") || a.name}`)))),
-    el("div", {}, el("b", {}, `Cảnh ${n + 1}`), s.chapter ? el("span", {className: "soft"}, " · " + (P.chapters[s.chapter - 1] || "")) : null, voice, image, el("div", {}, main, rest.length > 0 && el("details", {}, el("summary", {}, "Người khác"), rest)),
+    el("div", {}, el("b", {}, `Cảnh ${n + 1}`), s.chapter ? el("span", {className: "soft"}, " · " + (P.chapters[s.chapter - 1] || "")) : null,
+      s.doubt && el("p", {className: "doubt"}, s.doubt, " ", el("button", {onclick: e => during(e.target, async () => { await post("/scene/" + P.key, {id: s.id, fine: true}); await one(s.id); })}, "Đã xem"),
+        s.before && el("button", {title: s.before, onclick: e => during(e.target, async () => { await post("/scene/" + P.key, {id: s.id, undo: true}); await one(s.id); })}, "Lấy lại câu cũ")),
+      voice, image, el("div", {}, main, rest.length > 0 && el("details", {}, el("summary", {}, "Người khác"), rest)),
       el("div", {className: "row"}, act("Lưu", async () => { await save(); toast("Đã lưu"); }),
         act(s.picture ? "Vẽ lại" : "Vẽ", async () => { await save(); await post("/run/" + P.key, {step: "draw", only: [s.id]}); was = true; }),
         act("AI sửa", async () => { const request = prompt("Muốn sửa gì ở cảnh này?"); if (request === null) return; await save(); const r = await post("/rewrite/" + P.key, {id: s.id, request});
           voice.value = r.voice; image.value = r.image; chosen = r.people; P.people.forEach((p, i) => tags[i].classList.toggle("on", chosen.includes(p.name))); toast("Xem lại rồi bấm Lưu"); }),
         act("Đưa ảnh vào", () => file.click()), file,
         act("Chép lời nhắc vẽ", async () => { await save(); const d = await post("/describe/" + P.key, {id: s.id}); await copyText(d.prompt); if (d.art.length) toast(`Đã chép. Đính kèm theo thứ tự: tranh ${d.art.map(f => +f.slice(0, 3)).join(", ")}`); }),
+        el("select", {"aria-label": "Hiệu ứng", onchange: e => during(null, () => save({effect: e.target.value}))}, [["", "không hiệu ứng"], ["rain", "mưa"], ["snow", "tuyết"], ["petals", "hoa rơi"], ["embers", "tàn lửa"], ["dust", "bụi sáng"]].map(([k, v]) => el("option", {value: k, selected: k === (s.effect || "")}, v))),
         act("Tách đôi", async () => { await save({split: true}); await refresh(); }),
         act("Xóa cảnh", async () => { if (confirm("Xóa cảnh này?")) { await post("/scene/" + P.key, {id: s.id, remove: true}); await refresh(); } }))));
   return card;
@@ -108,7 +125,7 @@ function draw() {
   const more = from => { P.scenes.slice(from, from + step).forEach((s, i) => list.append(sceneCard(s, from + i)));
     if (from + step < P.scenes.length) { const b = el("button", {onclick: () => { b.remove(); more(from + step); }}, `Hiện thêm (còn ${P.scenes.length - from - step} cảnh)`); list.append(b); } };
   more(0);
-  root.replaceChildren(...[...overview(), ...result(), ...people(), ...gallery(), el("h2", {}, `Các cảnh (${P.scenes.length})`), list,
+  root.replaceChildren(...[...overview(), ...result(), ...people(), ...gallery(), el("h2", {}, `Các cảnh (${P.scenes.length})${P.scenes.some(s => s.doubt) ? `, ${P.scenes.filter(s => s.doubt).length} cảnh cần xem lại` : ""}`), list,
     el("p", {}, el("button", {className: "bad", onclick: e => confirm("Xóa hẳn dự án này, gồm tranh và video?") && during(e.target, async () => { await post("/delete/" + P.key); location = "/"; })}, "Xóa dự án"))].filter(Boolean));
 }
 async function loadVoices() { try { voices = await post("/voices", {language: P.language}); } catch { voices = {voices: []}; } }

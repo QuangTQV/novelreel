@@ -11,7 +11,7 @@ import httpx
 from PIL import Image
 
 from . import config, project, remote, stop
-from .story import small
+from .story import look_at, small
 
 log = logging.getLogger("novelreel.images")
 
@@ -211,7 +211,12 @@ def describe(data: dict, scene: dict, notes: list[str]) -> str:
     if notes:
         lines.append("Keep each character's face, hairstyle, hair color, eye color and outfit identical to their reference, but draw a new pose, expression and composition for this scene.")
     lines.append(f"Scene: {scene['image']}")
-    lines += [f"{name}: {people[name]['look']}" for name in scene["people"] if people.get(name, {}).get("look")]
+    chapter = scene.get("at") or scene["chapter"]
+    for name in scene["people"]:
+        if text := look_at(people.get(name, {}), chapter):
+            lines.append(f"{name}: {text}")
+            if "At this point" in text and notes:
+                lines.append(f"For {name}, the current description overrides the outfit and condition shown in the reference.")
     if place and place.get("look"):
         lines.append(f"Location, {place['name']}: {place['look']}")
     lines.append(f"Art style: {data['style'] or STYLE}.")
