@@ -216,6 +216,11 @@ python -m novelreel shorts PROJECT_KEY
 
 Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description.txt` with chapter timestamps.
 
+**Before you post**
+- The AI writes three titles, an introduction, hashtags and a question to pin. Each title must point to the scene that backs it up. Copy them from **Để đăng** (to post), or press **Viết lại** (rewrite).
+- The finished video is checked for silent or broken narration, lines read far too fast or slow, black or frozen pictures and wrong length. Each finding links to its moment in the video. Nothing is blocked: you decide.
+- Short videos light up each word as it is read. Set `SUBTITLE_WORDS` to `all` for every video or `0` to turn it off.
+
 ## Tested so far
 
 | Part | Status |
@@ -234,6 +239,7 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Finding panels | On 40 pages of that manga, the panels and their order were right on all 40, checked by eye; the earlier version managed 10. Slanted gutters, small inset panels and staggered columns can still go wrong |
 | Continuing a story in a second video | Script written with Claude for the next 14 pages of that manga: names, forms of address and earlier events carried over. Without the first video, the hero had no name and addressed people differently. Then three videos in a row from *The Wonderful Wizard of Oz*, chapters 1 to 9, about a minute each: characters, forms of address and earlier events carried over. New names and pronunciations entered in the second video reached the other two |
 | Films and anime | Run with Claude on two open films. *Tears of Steel* (12 minutes, official subtitles): 158 shots, an in-depth review of 4:48 and three vertical shorts were rendered, plus a quick script. *Morevna* episode 3 (10 minutes, no subtitles): speech recognition took 90 seconds and got most lines right, and a quick review was rendered. Frames and scripts were checked by eye against the films; nobody has judged the sound by ear. Full-length films, 24-minute episodes, series and films in other languages have not been tried |
+| Titles and introduction, video check, word-by-word subtitles | Text written with Claude for a film review and an Oz video. Picture check run on three finished videos with no findings, and on made-up broken files, which it caught. One short was rendered again with lit words and four frames were looked at |
 | Vertical video, short clips | The second Oz video was vertical, and short clips of about 30 seconds were cut from all three. Layout checked frame by frame. Whether they hold viewers is unknown |
 | Webtoons, two-page spreads, PDF comics | One long strip put together from manga panels ran all the way to a 68-second vertical video: 36 panels, none missed or cut through. No openly licensed webtoon was found to test with. Spreads and PDF comics: automated tests only |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
@@ -264,6 +270,7 @@ uv run python -m pytest
 | [comic.py](novelreel/comic.py), [detect.py](novelreel/detect.py) | Manga pages, panels and what happens in them |
 | [film.py](novelreel/film.py), [hearing.py](novelreel/hearing.py) | Film shots, dialogue and clips |
 | [images.py](novelreel/images.py) | Reference pictures, prompts and image services |
+| [publish.py](novelreel/publish.py), [faults.py](novelreel/faults.py) | Titles and introduction, checking the finished video |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Voice, subtitles and video |
 | [sound.py](novelreel/sound.py) | Generated music and ambience |
 | [remote.py](novelreel/remote.py), [colab.py](novelreel/colab.py), [worker.py](novelreel/worker.py) | Drawing on Kaggle and Colab GPUs |

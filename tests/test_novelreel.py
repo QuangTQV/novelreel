@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from novelreel import book, colab, comic, config, depth, effects, film, hearing, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu, web, worker
+from novelreel import book, colab, comic, config, depth, effects, faults, film, hearing, images, llm, project, publish, remote, render, series, settings, shorts, stop, story, tts, vieneu, web, worker
 
 TEXT = """Chương 1: Cơn mưa
 Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
@@ -52,15 +52,19 @@ def novel(tmp_path, text=TEXT, name="Truyện thử.txt") -> Path:
     return path
 
 
+POST = {"titles": [{"text": "Ngôi đền giữa rừng giấu điều gì", "from": 1}, {"text": "Hai người chạy mưa gặp chuyện lạ", "from": 2}, {"text": "Tên không có bằng chứng", "from": 999}],
+        "intro": "Review truyện thử.", "tags": ["#review truyện", "Truyện-thử", "x"], "question": "Bạn có bước vào không?"}
+
+
 def fake_ai(monkeypatch, **answers):
     """Trả lời theo loại lời nhắc; ghi lại mọi lời nhắc đã gửi."""
     asked = []
 
     def complete(system, user, pictures=()):
-        kind = next(k for k, mark in (("hooks", "đối chiếu câu mở đầu"), ("finding", "Tìm tranh gốc có thể có mặt"), ("picking", "video dọc dưới một phút"), ("recalling", "các video trước của một bộ truyện"), ("shots", "xem phim để chuẩn bị"), ("filming", "Người xem đang nhìn thấy phim"), ("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
+        kind = next(k for k, mark in (("posting", "phần chữ để đăng một video"), ("hooks", "đối chiếu câu mở đầu"), ("finding", "Tìm tranh gốc có thể có mặt"), ("picking", "video dọc dưới một phút"), ("recalling", "các video trước của một bộ truyện"), ("shots", "xem phim để chuẩn bị"), ("filming", "Người xem đang nhìn thấy phim"), ("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
                                       ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
         asked.append((kind, system, user, list(pictures)))
-        reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "hooks": {"wrong": []}, "finding": {"found": {}}, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
+        reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "hooks": {"wrong": []}, "finding": {"found": {}}, "posting": POST, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
         return json.dumps(reply(user) if callable(reply) else reply, ensure_ascii=False)
 
     monkeypatch.setattr(llm, "complete", complete)
@@ -1807,3 +1811,60 @@ def test_heard_words_do_not_stretch_over_silence():
     assert hearing.phrases(words) == [[18.8, 21.6, "Sir, can I?"], [45.0, 46.0, "Stay away!"]]
     assert hearing.phrases([[0, 1, "行く"], [1, 1.8, "ぞ。"], [1.9, 2.4, "待て"]]) == [[0, 1.8, "行くぞ。"], [1.9, 2.4, "待て"]]
     assert hearing.phrases([]) == []
+
+
+# --- đăng video, tự kiểm tra ---
+
+def test_captions_light_up_the_word_being_read():
+    text = "Lan chạy nhanh, rất nhanh. Minh đứng lại."
+    words = [["Lan", 0.0, 0.3], ["chạy", 0.4, 0.7], ["nhanh", 0.8, 1.1], ["rất", 1.4, 1.6], ["nhanh", 1.7, 2.0], ["Minh", 2.5, 2.8], ["đứng", 2.9, 3.1], ["lại", 3.2, 3.5]]
+    lines = render.captions(text, words, 4, 26)
+    out = render.lit(text, words, lines)
+    assert [line[slice(*mark)] for line, _, _, mark in out] == ["Lan", "chạy", "nhanh,", "rất", "nhanh.", "Minh", "đứng", "lại."]
+    assert out[0][1] == 0 and out[-1][2] == lines[-1][2] and all(a[2] == b[1] for a, b in zip(out, out[1:]))  # không hở, không chồng
+    assert render.lit(text, [], lines) == lines
+    file = render.ass(out, [], (1080, 1920))
+    assert "Lan {\\c&H4DE1FF&}chạy{\\c&HFFFFFF&} nhanh," in file
+
+
+def test_posting_text_only_keeps_supported_titles(tmp_path, monkeypatch):
+    fake_ai(monkeypatch)
+    key = project.create(novel(tmp_path), "Truyện thử", mode="quick")
+    with pytest.raises(ValueError):
+        publish.write(key)
+    project.edit(key, lambda p: p.update(scripted=True, scenes=[story.scene(p, {"image": "x"}, f"Câu kể số {n}.") for n in range(1, 2)]))
+    project.edit(key, lambda p: p["scenes"].append({**p["scenes"][0], "id": 2, "voice": "Câu hai."}))
+    post = publish.write(key)
+    assert len(post["titles"]) == 2 and post["tags"] == ["reviewtruyện", "Truyệnthử"] and publish.fresh(project.load(key))
+    data = project.load(key)
+    text = render.about(key, data, [])
+    assert text.startswith(post["titles"][0]) and "#Truyệnthử" in text and "giọng đọc có dùng AI" in text
+    project.edit(key, lambda p: p.update(marks=["00:00:00 Đầu"]))
+    render.describe(key)  # viết lại phần chữ thì vẫn còn mốc chương của lần dựng
+    assert "00:00:00 Đầu" in (project.folder(key) / "description.txt").read_text(encoding="utf-8")
+    project.edit(key, lambda p: [s.update(voice="Đã đổi " + s["voice"]) for s in p["scenes"]])
+    assert not publish.fresh(project.load(key))
+    monkeypatch.setattr(story, "ask", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("AI bận")))
+    publish.ensure(key)  # AI lỗi không làm hỏng video
+
+
+def test_broken_voices_are_noticed(tmp_path):
+    def tone(name, *parts):
+        path = tmp_path / name
+        render.ffmpeg(*(x for seconds, loud in parts for x in ("-f", "lavfi", "-i", f"sine=d={seconds},volume={loud}")), "-filter_complex", f"concat=n={len(parts)}:v=0:a=1", "-ar", 48000, "-ac", 1, path)
+        return path
+
+    assert faults.voice(tone("a.wav", (2, 1), (3, 0)), 2) == ""  # im sau khi đọc xong là bình thường
+    assert "im" in faults.voice(tone("b.wav", (1, 1), (2.5, 0), (1, 1)), 4.5)
+    assert "không nghe thấy" in faults.voice(tone("c.wav", (2, 0)), 2)
+    even = [(n, "x" * 80, 5.0) for n in range(6)]
+    assert faults.pace(even) == {} and list(faults.pace([*even, (7, "x" * 80, 2.0), (8, "x" * 80, 12.0)])) == [7, 8] and faults.pace([(1, "x" * 80, 1.0)]) == {}
+
+
+def test_dark_and_frozen_pictures_are_noticed(tmp_path):
+    path = tmp_path / "v.mp4"
+    render.ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=3", "-f", "lavfi", "-i", "color=black:s=320x180:r=10:d=3", "-f", "lavfi", "-i", "color=red:s=320x180:r=10:d=8", "-filter_complex", "concat=n=3:v=1:a=0", path)
+    fake = render.ffmpeg("-i", path, "-vf", "fps=5,scale=320:-2,blackdetect=d=1.5:pix_th=0.06,freezedetect=n=0.0003:d=6", "-f", "null", "-")
+    found = faults.picture(fake, 14)
+    assert any("đen" in why and 2.5 < t < 3.5 for t, why in found) and any("đứng yên" in why and 5 < t < 7 for t, why in found) and len(found) == 2
+    assert any("đúng ra là 30" in why for _, why in faults.picture(fake, 30))

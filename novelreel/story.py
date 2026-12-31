@@ -883,7 +883,7 @@ def reuse(key: str, only: list[int] | None = None) -> None:
 def restart(key: str) -> None:
     """Bỏ kịch bản cũ để viết lại, ví dụ sau khi sửa hồ sơ."""
     def change(p):
-        p.update(scenes=[], cut=0, scripted=False, missed=[])
+        p.update(scenes=[], cut=0, scripted=False, missed=[], post={})
 
     project.edit(key, change)
 

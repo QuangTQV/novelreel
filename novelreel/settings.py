@@ -53,6 +53,7 @@ GROUPS = [
         ("FILM_SOUND", "Phim: tiếng gốc dưới lời kể (%)", TEXT, "15", "Từ 0 đến 100, tự nhỏ thêm khi đang đọc. 0 là tắt. Câu thoại gốc được chọn để nghe thì luôn to rõ"),
         ("HEARING_MODEL", "Phim: model nghe lời thoại", ("", "large-v3-turbo", "small"), "large-v3-turbo", "Chỉ dùng khi phim không có phụ đề. small nhanh và nhẹ hơn nhưng nghe sai nhiều hơn"),
         ("SUBTITLES", "Gắn phụ đề vào hình", SWITCH, "1", "File .srt luôn được tạo"),
+        ("SUBTITLE_WORDS", "Phụ đề sáng theo chữ đang đọc", ("", "shorts", "all", "0"), "shorts", "shorts: chỉ video ngắn, all: mọi video, 0: tắt"),
         ("MUSIC", "Nhạc nền", SWITCH, "1", "Lấy ngẫu nhiên một file .mp3 trong assets/music; không có thì tự tạo nhạc êm theo không khí từng cảnh"),
         ("NATURE_SOUNDS", "Tiếng mưa, gió, lửa", SWITCH, "1", "Theo hiệu ứng của từng cảnh"),
         ("SUBTITLE_FONT", "Font phụ đề", TEXT, "Segoe UI", ""),

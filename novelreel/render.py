@@ -17,7 +17,7 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from . import comic, config, depth, effects, film, images, project, stop, story, tts, vieneu
+from . import comic, config, depth, effects, faults, film, images, project, publish, stop, story, tts, vieneu
 from . import sound as soundscape
 
 log = logging.getLogger("novelreel.render")
@@ -127,6 +127,28 @@ def captions(text: str, words: list, duration: float, room: int) -> list[tuple[s
     return [(line, round(a, 3), round(b, 3)) for line, a, b in lines if line and b > a]
 
 
+def lit(text: str, words: list, lines: list) -> list[tuple]:
+    """Chia từng dòng phụ đề theo chữ đang đọc: [(dòng, bắt đầu, kết thúc, (đầu, cuối của chữ sáng))]. Không biết mốc từng chữ thì để nguyên dòng."""
+    text, out, at = tts.spoken(text), [], 0
+    known = spots(text, words)
+    for line, a, b in lines:
+        begin = text.find(line, at)
+        inside = [(where - begin, s) for where, s, _ in known if begin <= where < begin + len(line)] if begin >= 0 else []
+        if not inside:
+            out.append((line, a, b))
+            continue
+        at = begin + len(line)
+        starts = [a, *(min(max(a, s), b) for _, s in inside[1:]), b]
+        for n, (where, _) in enumerate(inside):
+            gap = re.search(r"\s", line[where:])
+            end = min(where + gap.start() if gap else len(line), inside[n + 1][0] if n + 1 < len(inside) else len(line))
+            if starts[n + 1] - starts[n] > 0.02:
+                out.append((line, starts[n], starts[n + 1], (where, end)))
+            else:
+                starts[n + 1] = starts[n]
+    return out
+
+
 def _clock(t: float, mark: str = ",") -> str:
     ms = round(t * 1000)
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}{mark}{ms % 1000:03d}"
@@ -137,7 +159,7 @@ def srt(lines: list) -> str:
 
 
 def ass(lines: list, titles: list, size: tuple[int, int], boxed: bool = False, top: tuple[str, float] | None = None) -> str:
-    """boxed: nền tối sau phụ đề, để đọc được khi đè lên bóng thoại của truyện tranh. top: (tên, số giây) hiện suốt ở đầu video ngắn."""
+    """lines: (chữ, bắt đầu, kết thúc) và có thể thêm (đầu, cuối) của chữ đang đọc để tô sáng. boxed: nền tối sau phụ đề, để đọc được khi đè lên bóng thoại của truyện tranh. top: (tên, số giây) hiện suốt ở đầu video ngắn."""
     width, height = size
     tall = height > width
     face, letter = config.get("SUBTITLE_FONT", "Segoe UI" if os.name == "nt" else "Noto Sans"), round(min(size) * (0.058 if tall else 0.052))
@@ -158,7 +180,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     stamp = lambda t: f"{int(t // 3600)}:{int(t // 60 % 60):02d}:{t % 60:05.2f}"
     clean = lambda t: t.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
-    rows = [f"Dialogue: 0,{stamp(a)},{stamp(b)},Line,,0,0,0,,{clean(t)}" for t, a, b in lines]
+    glow = lambda t, mark: clean(t[:mark[0]]) + r"{\c&H4DE1FF&}" + clean(t[mark[0]:mark[1]]) + r"{\c&HFFFFFF&}" + clean(t[mark[1]:])
+    rows = [f"Dialogue: 0,{stamp(a)},{stamp(b)},Line,,0,0,0,,{glow(t, *mark) if mark else clean(t)}" for t, a, b, *mark in lines]
     rows += [f"Dialogue: 1,{stamp(a)},{stamp(b)},Title,,0,0,0,,{{\\fad(400,400)}}{clean(t)}" for t, a, b in titles]
     rows += [f"Dialogue: 1,{stamp(0)},{stamp(top[1])},Top,,0,0,0,,{clean(top[0])}"] if top else []
     return head + "\n".join(rows) + "\n"
@@ -489,8 +512,8 @@ def music() -> Path | None:
     return random.choice(found) if found and config.get("MUSIC", "1") != "0" else None
 
 
-def about(key: str, data: dict, plan: list[dict]) -> str:
-    """Mô tả để đăng YouTube, có mốc từng chương nếu video gồm nhiều chương."""
+def marks_of(key: str, data: dict, plan: list[dict]) -> list[str]:
+    """Mốc từng chương, nếu video gồm nhiều chương."""
     titles = {c["number"]: c["title"] for c in project.chapters(key)}
     marks, last = [], 0
     end = plan[-1]["start"] + plan[-1]["length"] if plan else 0
@@ -500,8 +523,22 @@ def about(key: str, data: dict, plan: list[dict]) -> str:
         if chapter > last and end - start >= 10 and (not marks or start - marks[-1][0] >= 10):
             marks.append((start, titles.get(chapter, "")))
             last = chapter
-    marks = [f"{_clock(start, '.')[:8]} {title}" for start, title in marks]
-    return "\n".join([project.named(data), "", f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. {'Trích đoạn phim' if data.get('film') else 'Hình ảnh'} thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
+    return [f"{_clock(start, '.')[:8]} {title}" for start, title in marks] if len(marks) > 2 else []
+
+
+def about(key: str, data: dict, plan: list[dict] | None = None) -> str:
+    """Mô tả để đăng YouTube. Không có plan thì dùng mốc chương của lần dựng trước."""
+    marks = data.get("marks", []) if plan is None else marks_of(key, data, plan)
+    post = data.get("post") or {}
+    head = [post["titles"][0] if post.get("titles") else project.named(data), "", *([post["intro"], ""] if post.get("intro") else [])]
+    return "\n".join([*head, f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. {'Trích đoạn phim' if data.get('film') else 'Hình ảnh'} thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if marks else []),
+                      *(["", " ".join("#" + t for t in post["tags"])] if post.get("tags") else [])]) + "\n"
+
+
+def describe(key: str) -> None:
+    """Ghi lại description.txt sau khi đổi tên hoặc lời giới thiệu."""
+    data = project.load(key)
+    (project.folder(key) / "description.txt").write_text(about(key, data), encoding="utf-8")
 
 
 def thumbnail(data: dict, picture: Path, out: Path) -> None:
@@ -542,6 +579,7 @@ def ready(key: str) -> None:
     speak(key)
     story.feel(key)
     images.aim(key)
+    publish.ensure(key)
 
 
 def pan(shots: list, picture: Path, size: tuple[int, int], item: dict, faces: list | None) -> Shot | Panel:
@@ -580,15 +618,20 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
         else:
             shots.append(pan(shots, picture, size, item, aim["faces"] if aim.get("of") == picture.name else None))
     shots = shots if data.get("manga") else soften(framings(shots))
-    lines, titles, named = [], [], {c["number"]: c["title"] for c in project.chapters(key)}
+    lines, shown, titles, named = [], [], [], {c["number"]: c["title"] for c in project.chapters(key)}
     room = 26 if data["shape"] == "tall" else 64
     room = room // 2 if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", data["scenes"][0]["voice"]) else room
+    glowing = config.get("SUBTITLE_WORDS", "shorts") in (("shorts", "all") if clip else ("all",))
     last = None
     for item in plan:
-        lines += [(t, round(a + item["start"], 3), round(b + item["start"], 3)) for t, a, b in captions(item["scene"]["voice"], item["words"], item["said"] + 0.15, room)]
+        pieces = captions(item["scene"]["voice"], item["words"], item["said"] + 0.15, room)
+        lines += [(t, round(a + item["start"], 3), round(b + item["start"], 3)) for t, a, b in pieces]
+        shown += [(t, round(a + item["start"], 3), round(b + item["start"], 3), *mark) for t, a, b, *mark in (lit(item["scene"]["voice"], item["words"], pieces) if glowing else pieces)]
         if quote := item["quote"]:
             begin, step = item["start"] + quote["at"], quote["length"]
-            lines += [(t, round(a + begin, 3), round(b + begin, 3)) for t, a, b in captions(quote["text"], [], step, room)] if quote["text"] else []
+            said = [(t, round(a + begin, 3), round(b + begin, 3)) for t, a, b in captions(quote["text"], [], step, room)] if quote["text"] else []
+            lines += said
+            shown += said
         if (chapter := chapter_of(data, item["scene"])) and chapter != last:
             last = chapter
             titles.append((named.get(last, ""), item["start"] + 0.2, item["start"] + min(4, item["length"])))
@@ -597,11 +640,14 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
     if not clip:
         (base / "video.srt").write_text(srt(lines), encoding="utf-8")
         (base / "description.txt").write_text(about(key, data, plan), encoding="utf-8")
-    (work / "text.ass").write_text(ass(lines if config.get("SUBTITLES", "1") != "0" else [], titles, size, bool(data.get("manga")) and not movie, (title, total) if title else None), encoding="utf-8")
+    (work / "text.ass").write_text(ass(shown if config.get("SUBTITLES", "1") != "0" else [], titles, size, bool(data.get("manga")) and not movie, (title, total) if title else None), encoding="utf-8")
+
+    wrong: dict[int, str] = {}
 
     def sound(item):
         out = work / f"{item['scene']['id']}.wav"
         ffmpeg("-i", item["audio"], "-af", f"apad=whole_dur={item['length']:.5f}", "-t", f"{item['length']:.5f}", "-ar", "48000", "-ac", "1", out)
+        wrong[item["scene"]["id"]] = faults.voice(out, item["said"])
         if item["quote"]:
             film.quote_sound(film.path_of(key, data), item["quote"], out)
 
@@ -657,6 +703,8 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
         raise RuntimeError("ffmpeg dựng video lỗi: " + (work / "ffmpeg.log").read_text(encoding="utf-8", errors="replace")[-300:])
     partial.replace(base / out)
     if not clip:
+        project.edit(key, lambda p: p.update(marks=marks_of(key, data, plan)))
+        examine(key, data, base / out, plan, total, wrong)
         cover(key, data, pictures, base / "thumbnail.jpg")
     for leftover in work.iterdir():
         try:
@@ -664,6 +712,20 @@ def render(key: str, clip: list[dict] | None = None, title: str = "", out: str =
         except OSError:  # Windows còn giữ file nhật ký
             pass
     return base / out
+
+
+def examine(key: str, data: dict, video: Path, plan: list[dict], total: float, wrong: dict[int, str]) -> None:
+    """Soi lại video đã dựng và ghi chỗ đáng ngờ kèm thời điểm. Không chặn: người dùng quyết định."""
+    log.info("Đang kiểm tra video")
+    pace = faults.pace([(i["scene"]["id"], i["scene"]["voice"], i["said"]) for i in plan])
+    found = [(i["start"], i["scene"]["id"], why) for i in plan for why in (wrong.get(i["scene"]["id"]), pace.get(i["scene"]["id"])) if why]
+    try:
+        seen = ffmpeg("-i", video, "-an", "-vf", "fps=5,scale=320:-2,blackdetect=d=1.5:pix_th=0.06,freezedetect=n=0.0003:d=6", "-f", "null", "-")
+        at = lambda t: next((i["scene"]["id"] for i in reversed(plan) if i["start"] <= t + 0.05), plan[0]["scene"]["id"])
+        found += [(t, at(t), why) for t, why in faults.picture(seen, total)]
+    except RuntimeError as error:
+        log.warning("Chưa soi được hình của video: %s", error)
+    project.edit(key, lambda p: p.update(faults=[{"at": round(t, 1), "scene": n, "what": why} for t, n, why in sorted(found)][:30]))
 
 
 def cover(key: str, data: dict, pictures: list, out: Path) -> None:

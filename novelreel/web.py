@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import urlopen
 
-from . import book, colab, config, film, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu
+from . import book, colab, config, film, images, llm, project, publish, remote, render, series, settings, shorts, stop, story, tts, vieneu
 
 log = logging.getLogger("novelreel.web")
 TOKEN = secrets.token_urlsafe(16)  # chặn trang web khác gửi lệnh hộ
@@ -61,7 +61,15 @@ def everything(key: str) -> str:
     return "Video đã xong" + (f". {note}" if note != "Đã vẽ xong" else "")
 
 
+def repost(key: str) -> str:
+    publish.write(key)
+    if (project.folder(key) / "video.mp4").exists():
+        render.describe(key)
+    return "Đã viết tên video và lời giới thiệu"
+
+
 STEPS = {
+    "post": repost,
     "prepare": lambda key: story.prepare(key) or "Đã đọc xong. Hãy xem lại nhân vật rồi viết kịch bản",
     "script": lambda key: story.script(key) or "Đã có kịch bản. Hãy xem lại các cảnh rồi vẽ tranh",
     "again": lambda key: (story.restart(key), story.script(key)) and "Đã viết lại kịch bản",

@@ -69,15 +69,31 @@ function shorts() {
   const made = (P.shorts || []).filter(s => P.files[s.file]);
   return [el("h2", {}, "Video ngắn"), el("p", {className: "note"}, "AI chọn 1-3 đoạn cuốn nhất, thêm câu mở đầu rồi dựng bản dọc dưới một phút cho Shorts, TikTok, Reels."),
     made.length > 0 && el("div", {className: "shorts"}, made.map(s => el("figure", {}, el("video", {src: `/result/${P.key}/${s.file}?${P.files[s.file]}`, controls: true, preload: "metadata"}),
-      el("figcaption", {}, s.title, " ", el("a", {href: `/result/${P.key}/${s.file}`, download: s.file}, "Tải"))))),
+      el("figcaption", {}, s.title, " ", el("a", {href: `/result/${P.key}/${s.file}`, download: s.file}, "Tải"), " ", copyButton("Chép lời đăng", [s.hook, hashtags()].filter(Boolean).join("\n")))))),
     el("p", {className: "row"}, el("button", {onclick: run("shorts")}, made.length ? "Chọn đoạn và cắt lại" : "Cắt video ngắn"))];
+}
+
+const hashtags = () => (P.post?.tags || []).map(t => "#" + t).join(" ");
+const copyButton = (label, text) => el("button", {onclick: async () => { await copyText(text); toast("Đã chép"); }}, label);
+const minute = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+function posting() {
+  if (!P.scripted) return [];
+  const post = P.post || {}, again = el("button", {onclick: run("post")}, post.titles ? "Viết lại" : "AI viết tên và lời giới thiệu");
+  if (!post.titles) return [el("p", {className: "row"}, again)];
+  return [el("h2", {}, "Để đăng"), ...post.titles.map(t => el("p", {className: "row"}, el("b", {}, t), copyButton("Chép", t))),
+    el("p", {}, post.intro), el("p", {className: "note"}, hashtags()),
+    post.question && el("p", {className: "row"}, "Câu hỏi ghim: " + post.question, copyButton("Chép", post.question)), el("p", {className: "row"}, again)];
 }
 
 function result() {
   const at = P.files["video.mp4"];
   if (!at) return [];
   const link = (name, label) => P.files[name] && el("a", {href: `/result/${P.key}/${name}`, download: name}, label);
-  return [el("h2", {}, "Video"), el("video", {src: `/result/${P.key}/video.mp4?${at}`, controls: true, preload: "metadata"}),
+  const player = el("video", {src: `/result/${P.key}/video.mp4?${at}`, controls: true, preload: "metadata"}), faults = P.faults || [];
+  return [el("h2", {}, "Video"), player,
+    faults.length > 0 && el("details", {open: true}, el("summary", {}, `Máy thấy ${faults.length} chỗ nên xem lại`), faults.map(f => el("p", {className: "row"},
+      el("button", {onclick: () => { player.currentTime = Math.max(0, f.at - 1); player.play(); }}, minute(f.at)), `Cảnh ${P.scenes.findIndex(s => s.id === f.scene) + 1}: ${f.what}`))),
     el("p", {className: "row"}, link("video.mp4", "Tải video"), link("video.srt", "Phụ đề"), link("thumbnail.jpg", "Ảnh bìa"), link("description.txt", "Mô tả"))];
 }
 
@@ -183,7 +199,7 @@ function draw() {
   const more = from => { P.scenes.slice(from, from + step).forEach((s, i) => list.append(sceneCard(s, from + i)));
     if (from + step < P.scenes.length) { const b = el("button", {onclick: () => { b.remove(); more(from + step); }}, `Hiện thêm (còn ${P.scenes.length - from - step} cảnh)`); list.append(b); } };
   more(0);
-  root.replaceChildren(...[...overview(), ...result(), ...shorts(), ...people(), ...gallery(), el("h2", {}, `Các cảnh (${P.scenes.length})${P.scenes.some(s => s.doubt) ? `, ${P.scenes.filter(s => s.doubt).length} cảnh cần xem lại` : ""}`), list,
+  root.replaceChildren(...[...overview(), ...result(), ...posting(), ...shorts(), ...people(), ...gallery(), el("h2", {}, `Các cảnh (${P.scenes.length})${P.scenes.some(s => s.doubt) ? `, ${P.scenes.filter(s => s.doubt).length} cảnh cần xem lại` : ""}`), list,
     el("p", {}, el("button", {className: "bad", onclick: e => confirm("Xóa hẳn dự án này, gồm tranh và video?") && during(e.target, async () => { await post("/delete/" + P.key); location = "/"; })}, "Xóa dự án"))].filter(Boolean));
 }
 async function loadVoices() { try { voices = await post("/voices", {language: P.language}); } catch { voices = {voices: []}; } }

@@ -209,6 +209,11 @@ python -m novelreel shorts MÃ_DỰ_ÁN
 
 Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description.txt` có mốc từng chương.
 
+**Trước khi đăng**
+- AI viết ba tên video, lời giới thiệu, hashtag và câu hỏi để ghim. Tên nào cũng phải chỉ ra cảnh chứng minh cho nó. Chép ở mục **Để đăng**, chưa ưng thì bấm **Viết lại**.
+- Video dựng xong được soi lại: giọng đọc im hoặc ngắt quãng, đọc quá nhanh hay quá chậm, hình đen, hình đứng, sai độ dài. Bấm vào từng chỗ để xem đúng lúc đó. Máy chỉ báo, bạn quyết định.
+- Video ngắn có phụ đề sáng theo từng chữ đang đọc. Đặt `SUBTITLE_WORDS` là `all` để dùng cho mọi video, `0` để tắt.
+
 ## Mức độ đã kiểm thử
 
 | Phần | Tình trạng |
@@ -227,6 +232,7 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | Tách khung | 40 trang của bộ đó: đúng khung và đúng thứ tự cả 40 trang, kiểm tra bằng mắt; bản cũ chỉ đúng 10. Rãnh nghiêng, khung nhỏ lồng trong khung lớn và cột so le vẫn có thể sai |
 | Kể tiếp ở video thứ hai | Viết kịch bản thật bằng Claude cho 14 trang tiếp theo của bộ đó: giữ đúng tên, xưng hô và chuyện cũ. Không có video đầu thì nhân vật chính không có tên và xưng hô khác đi. Sau đó làm ba video nối tiếp từ chương 1 đến 9 của *The Wonderful Wizard of Oz*, mỗi video khoảng một phút: giữ được nhân vật, xưng hô và chuyện cũ. Tên mới và cách đọc ghi ở video thứ hai đã sang đủ hai video kia |
 | Phim và anime | Chạy thật bằng Claude với hai phim giấy phép mở. *Tears of Steel* (12 phút, có phụ đề chính thức): 158 cảnh quay, đã dựng review kĩ 4 phút 48 giây và ba video ngắn khổ dọc, thêm một kịch bản review nhanh. *Morevna* tập 3 (10 phút, không có phụ đề): máy nghe hết 90 giây, đúng phần lớn lời thoại, đã dựng review nhanh. Đã đối chiếu khung hình và kịch bản với phim bằng mắt, chưa đánh giá âm thanh bằng tai. Chưa thử phim dài, tập 24 phút, phim nhiều tập và phim nói tiếng khác |
+| Tên và lời giới thiệu, soi video, phụ đề sáng từng chữ | Viết thật bằng Claude cho một review phim và một video *Oz*. Soi hình ba video đã dựng, không báo gì; thử với file cố ý làm hỏng thì bắt được. Dựng lại một video ngắn và xem bốn khung hình |
 | Video dọc, video ngắn | Video *Oz* thứ hai làm khổ dọc, và đã cắt video ngắn dài khoảng 30 giây từ cả ba video. Đã xem bố cục từng khung hình; chưa biết có giữ được người xem không |
 | Webtoon, trang đôi, PDF truyện tranh | Một dải dài ghép từ khung manga đã chạy trọn thành video dọc 68 giây: 36 khung, không sót và không bị cắt ngang. Chưa tìm được webtoon có giấy phép mở để thử. Trang đôi và PDF: mới qua test tự động |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
@@ -257,6 +263,7 @@ uv run python -m pytest
 | [comic.py](novelreel/comic.py), [detect.py](novelreel/detect.py) | Trang truyện tranh, tách khung, đọc khung |
 | [film.py](novelreel/film.py), [hearing.py](novelreel/hearing.py) | Cảnh quay, lời thoại, đoạn phim |
 | [images.py](novelreel/images.py) | Tranh mẫu, lời nhắc và nguồn vẽ tranh |
+| [publish.py](novelreel/publish.py), [faults.py](novelreel/faults.py) | Tên và lời giới thiệu, soi video đã dựng |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Giọng, phụ đề, video |
 | [sound.py](novelreel/sound.py) | Nhạc và âm thanh nền tự tạo |
 | [remote.py](novelreel/remote.py), [colab.py](novelreel/colab.py), [worker.py](novelreel/worker.py) | Vẽ trên GPU của Kaggle và Colab |
