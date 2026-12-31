@@ -26,7 +26,7 @@ function overview() {
       if (lost && !confirm("Đổi chế độ hoặc chương sẽ bỏ kịch bản và tranh đã vẽ. Tiếp tục?")) return;
       await post("/save/" + P.key, values); voices = null; await loadVoices(); await refresh(); toast("Đã lưu");
     })}, "Lưu"));
-  const money = e.usd !== null ? `, khoảng ${e.usd} USD` : "";
+  const money = e.usd === null ? "" : e.usd ? `, khoảng ${e.usd} USD` : ", miễn phí";
   const done = P.scenes.length;
   return [el("h1", {}, P.title),
     el("p", {className: "soft"}, `${e.characters.toLocaleString("vi")} ký tự, AI đọc ${e.parts} lượt (đã đọc ${P.read}). Video khoảng ${e.minutes} phút, ${e.pictures} tranh.` +
@@ -49,7 +49,7 @@ function people() {
   const cards = P.people.map(p => {
     const mine = {...p, was: p.name};
     const see = el("div");
-    const show = () => see.replaceChildren(art(mine.art) ? el("img", {src: `/file/${P.key}/art/${art(mine.art).file}`, alt: mine.name}) : el("div", {className: "none"}, "chưa có tranh mẫu"));
+    const show = () => see.replaceChildren(art(mine.art) ? el("img", {src: art(mine.art).boxes?.[p.name] ? `/crop/${P.key}/${mine.art}/${encodeURIComponent(p.name)}` : `/file/${P.key}/art/${art(mine.art).file}`, alt: mine.name}) : el("div", {className: "none"}, "chưa có tranh mẫu"));
     show();
     const card = el("div", {className: "person"}, see, el("div", {},
       el("input", {value: p.name, "aria-label": "Tên", oninput: e => mine.name = e.target.value}),

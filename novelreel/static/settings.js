@@ -25,6 +25,6 @@ $("check").onclick = e => during(e.target, async () => {
 });
 $("test-image").onclick = e => during(e.target, async () => {
   await save(); $("result").replaceChildren(el("p", {}, "Đang vẽ thử"));
-  try { const r = await post("/test-image"); $("result").replaceChildren(el("p", {}, "Vẽ được bằng " + r.source), el("img", {src: r.picture, alt: "Tranh vẽ thử", width: 640, style: "max-width:100%"})); }
+  try { const r = await post("/test-image"); if (r.note) return $("result").replaceChildren(el("p", {}, r.note)); $("result").replaceChildren(el("p", {}, "Vẽ được bằng " + r.source), el("img", {src: r.picture, alt: "Tranh vẽ thử", width: 640, style: "max-width:100%"})); }
   catch (x) { $("result").replaceChildren(el("p", {className: "bad"}, x.message)); }
 });

@@ -7,16 +7,20 @@ from . import config, llm
 KEY, TEXT, SWITCH = "key", "text", "switch"
 GROUPS = [
     ("Vẽ tranh", [
-        ("IMAGE_SOURCE", "Nguồn vẽ tranh", ("", "agnes", "fal", "gemini", "openai"), "", "Để trống thì dùng nguồn đầu tiên có khóa. Cả video chỉ dùng một nguồn cho đều nét"),
+        ("IMAGE_SOURCE", "Nguồn vẽ tranh", ("", "agnes", "fal", "gemini", "openai", "kaggle", "local"), "", "kaggle: GPU miễn phí, máy yếu vẫn vẽ được. local: máy chủ vẽ tranh của bạn. Để trống thì dùng nguồn đầu tiên có khóa. Cả video chỉ dùng một nguồn cho đều nét"),
         ("AGNES_API_KEY", "Agnes: khóa", KEY, "", "Được quảng cáo là miễn phí. Lấy ở platform.agnes-ai.com"),
-        ("FAL_KEY", "fal.ai: khóa", KEY, "", "FLUX.2 klein, 0,011 USD mỗi megapixel, tính cả tranh mẫu: khoảng 0,03-0,05 USD một tranh"),
+        ("KAGGLE_API_TOKEN", "Kaggle: token", KEY, "", "Tạo ở kaggle.com/settings/api. Tài khoản phải xác minh số điện thoại. Điều khoản Kaggle chỉ cho dùng cá nhân, phi thương mại: đừng dùng cho video kiếm tiền"),
+        ("FAL_KEY", "fal.ai: khóa", KEY, "", "FLUX.2 klein mặc định khoảng 0,03-0,05 USD một tranh kèm tranh mẫu. FLUX 3 Klein rẻ hơn, xem ô model"),
         ("GEMINI_API_KEY", "Google Gemini: khóa", KEY, "", "Tạo ảnh cần tài khoản có trả phí"),
         ("OPENAI_API_KEY", "OpenAI: khóa", KEY, "", "Cũng dùng cho dịch vụ khác có API ảnh kiểu OpenAI, khi đổi địa chỉ bên dưới"),
         ("OPENAI_IMAGE_URL", "Địa chỉ API ảnh kiểu OpenAI", TEXT, "https://api.openai.com/v1", ""),
+        ("OPENAI_IMAGE_QUALITY", "OpenAI: chất lượng", ("", "low", "medium", "high"), "", "Để trống thì dịch vụ tự chọn, khó đoán giá"),
+        ("LOCAL_IMAGE_URL", "Máy chủ vẽ tranh trên máy: địa chỉ", TEXT, "", "Có API ảnh kiểu OpenAI, ví dụ http://127.0.0.1:1234/v1. Tên nguồn: local"),
+        ("LOCAL_IMAGE_MODEL", "Máy chủ vẽ tranh trên máy: model", TEXT, "", ""),
         ("REFERENCES", "Số tranh mẫu mỗi cảnh", ("", "0", "1", "2", "3", "4"), "3", "Nhiều hơn thì giữ được nhiều nhân vật hơn, nhưng fal tính tiền từng tranh mẫu"),
         ("SECONDS_PER_PICTURE", "Số giây mỗi tranh", TEXT, "9", "Từ 4 đến 60. Số lớn thì ít tranh và rẻ hơn"),
         ("AGNES_IMAGE_MODEL", "Agnes: model", TEXT, "agnes-image-2.5-flash", ""),
-        ("FAL_MODEL", "fal.ai: model", TEXT, "fal-ai/flux-2/klein/9b", ""),
+        ("FAL_MODEL", "fal.ai: model", TEXT, "fal-ai/flux-2/klein/9b", "Rẻ hơn: blackforestlabs/flux-3/klein, khoảng 0,011 USD một tranh"),
         ("GEMINI_IMAGE_MODEL", "Gemini: model", TEXT, "gemini-nano-banana-3", ""),
         ("OPENAI_IMAGE_MODEL", "OpenAI: model", TEXT, "gpt-image-2", ""),
     ]),

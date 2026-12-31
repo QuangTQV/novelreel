@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import urlopen
 
-from . import book, config, images, llm, project, render, settings, stop, story, tts
+from . import book, config, images, llm, project, remote, render, settings, stop, story, tts
 
 log = logging.getLogger("novelreel.web")
 TOKEN = secrets.token_urlsafe(16)  # chặn trang web khác gửi lệnh hộ
@@ -126,6 +126,8 @@ def save(key: str, asked: dict) -> None:
                         for item in [*p["scenes"], *p["art"]]:
                             field = "people" if "people" in item else "who"
                             item[field] = [name if n == was else n for n in item[field]]
+                            if was in (item.get("boxes") or {}):
+                                item["boxes"][name] = item["boxes"].pop(was)
             p["people"] = people
         if "places" in asked:
             p["places"] = [{"name": line(q.get("name"), 80), "look": line(q.get("look"))} for q in asked["places"][:200] if line(q.get("name"))]
@@ -297,11 +299,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(view(parts[1]))
             if len(parts) == 3 and parts[0] == "result" and parts[2] in RESULTS:
                 return self._file(project.folder(parts[1]) / parts[2])
+            if len(parts) == 4 and parts[0] == "crop" and parts[2].isdigit():
+                art = next(a for a in project.load(parts[1])["art"] if a["id"] == int(parts[2]))
+                return self._send(images.sample(parts[1], {**art, "box": (art.get("boxes") or {}).get(parts[3])}, 500), "image/jpeg")
             if len(parts) == 4 and parts[0] == "file" and parts[2] in ("art", "pictures") and re.fullmatch(r"[\w-]+\.jpg", parts[3]):
                 return self._file(project.folder(parts[1]) / parts[2] / parts[3])
         except (BrokenPipeError, ConnectionError):
             return
-        except (ValueError, KeyError, FileNotFoundError):
+        except (ValueError, KeyError, FileNotFoundError, StopIteration):
             pass
         self.send_error(404)
 
@@ -377,6 +382,8 @@ class Handler(BaseHTTPRequestHandler):
             source = images.source()
             if not source:
                 raise ValueError("Chưa có nguồn vẽ tranh nào có khóa. Dán khóa rồi bấm Lưu trước")
+            if source == "kaggle":
+                return {"note": f"Đã nối được tài khoản Kaggle {remote.account()}. Vẽ thật cần mở máy GPU nên hãy thử ngay với một dự án nhỏ"}
             data = images.checked(images.SOURCES[source]("A young swordswoman with short silver hair standing on a windy hill at sunset. " + images.STYLE + ". No text.", [], False))
             return {"picture": images._uri(data), "source": source}
         elif name == "voices":

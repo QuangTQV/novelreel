@@ -10,7 +10,7 @@ import time
 import httpx
 from PIL import Image
 
-from . import config, project, stop
+from . import config, project, remote, stop
 from .story import small
 
 log = logging.getLogger("novelreel.images")
@@ -89,12 +89,19 @@ def agnes(prompt: str, refs: list[bytes], tall: bool) -> bytes:
     return _fetch(_call("https://apihub.agnes-ai.com/v1/images/generations", {"Authorization": f"Bearer {_key('AGNES_API_KEY')}"}, json=body)["data"][0])
 
 
+FAL = "fal-ai/flux-2/klein/9b"
+
+
 def fal(prompt: str, refs: list[bytes], tall: bool) -> bytes:
-    model = config.get("FAL_MODEL", "fal-ai/flux-2/klein/9b")
+    model = config.get("FAL_MODEL", FAL)
+    newer = "flux-3/" in model  # đường dẫn của FLUX 3 khác FLUX.2
     body = {"prompt": prompt, "image_size": {"width": 864, "height": 1536} if tall else {"width": 1536, "height": 864}, "output_format": "jpeg"}
     if refs:
         body["image_urls"] = [_uri(r) for r in refs]
-    reply = _call(f"https://fal.run/{model}{'/edit' if refs else ''}", {"Authorization": f"Key {_key('FAL_KEY')}"}, json=body)
+    if newer:
+        body["enable_prompt_expansion"] = False  # không để dịch vụ viết lại ngoại hình nhân vật
+    path = ("/edit-image" if refs else "/text-to-image") if newer else "/edit" if refs else ""
+    reply = _call(f"https://fal.run/{model}{path}", {"Authorization": f"Key {_key('FAL_KEY')}"}, json=body)
     if any(reply.get("has_nsfw_concepts") or []):
         raise RuntimeError("Nguồn vẽ tranh chặn cảnh này, hãy tả nhẹ hơn")
     return _fetch(reply["images"][0])
@@ -113,23 +120,37 @@ def gemini(prompt: str, refs: list[bytes], tall: bool) -> bytes:
 
 def openai(prompt: str, refs: list[bytes], tall: bool) -> bytes:
     """OpenAI, hoặc dịch vụ bất kỳ có API ảnh kiểu OpenAI (đổi địa chỉ)."""
-    base = config.reachable(config.get("OPENAI_IMAGE_URL", "https://api.openai.com/v1")).rstrip("/")
-    headers = {"Authorization": f"Bearer {_key('OPENAI_API_KEY')}"}
-    fields = {"model": config.get("OPENAI_IMAGE_MODEL", "gpt-image-2"), "prompt": prompt, "size": "1024x1536" if tall else "1536x1024", "n": "1"}
+    return _openai_style(config.get("OPENAI_IMAGE_URL", "https://api.openai.com/v1"), {"Authorization": f"Bearer {_key('OPENAI_API_KEY')}"},
+                         config.get("OPENAI_IMAGE_MODEL", "gpt-image-2"), prompt, refs, tall)
+
+
+def local(prompt: str, refs: list[bytes], tall: bool) -> bytes:
+    """Máy chủ vẽ tranh trên máy bạn hoặc trong mạng nhà, có API kiểu OpenAI."""
+    base = config.get("LOCAL_IMAGE_URL")
+    if not base:
+        raise NotReady("Chưa có địa chỉ máy chủ vẽ tranh. Vào Cài đặt để điền")
+    return _openai_style(base, {}, config.get("LOCAL_IMAGE_MODEL"), prompt, refs, tall)
+
+
+def _openai_style(base: str, headers: dict, model: str, prompt: str, refs: list[bytes], tall: bool) -> bytes:
+    base = config.reachable(base).rstrip("/")
+    fields = {"prompt": prompt, "size": "1024x1536" if tall else "1536x1024", "n": "1", **({"model": model} if model else {})}
+    if quality := config.get("OPENAI_IMAGE_QUALITY"):
+        fields["quality"] = quality
     if refs:
         files = [("image[]", (f"{n}.jpg", r, "image/jpeg")) for n, r in enumerate(refs)]
         return _fetch(_call(f"{base}/images/edits", headers, data=fields, files=files)["data"][0])
     return _fetch(_call(f"{base}/images/generations", headers, json={**fields, "n": 1})["data"][0])
 
 
-SOURCES = {"agnes": agnes, "fal": fal, "gemini": gemini, "openai": openai}
-KEYS = {"agnes": "AGNES_API_KEY", "fal": "FAL_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
+SOURCES = {"agnes": agnes, "fal": fal, "gemini": gemini, "openai": openai, "local": local}  # kaggle vẽ theo lô, xem draw()
+KEYS = {"agnes": "AGNES_API_KEY", "fal": "FAL_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY", "kaggle": "KAGGLE_API_TOKEN", "local": "LOCAL_IMAGE_URL"}
 
 
 def source() -> str:
     """Nguồn đã chọn, hoặc nguồn đầu tiên đã có khóa. Rỗng nếu chưa có."""
     chosen = config.get("IMAGE_SOURCE")
-    if chosen in SOURCES:
+    if chosen in KEYS:
         return chosen
     return next((name for name, key in KEYS.items() if config.get(key)), "")
 
@@ -143,11 +164,15 @@ def most() -> int:
 
 
 def cost(data: dict) -> dict:
-    """Số tranh còn phải vẽ và tiền ước tính (chỉ fal có bảng giá rõ: 0,011 USD mỗi megapixel, tính cả tranh mẫu)."""
+    """Số tranh còn phải vẽ và tiền ước tính (chỉ fal có bảng giá rõ: FLUX.2 tính 0,011 USD mỗi megapixel kể cả tranh mẫu, FLUX 3 Klein 0,011 USD mỗi tranh)."""
     left = [s for s in data["scenes"] if not s["picture"] and not s["original"]]
     usd = None
-    if source() == "fal" and config.get("FAL_MODEL", "fal-ai/flux-2/klein/9b") == "fal-ai/flux-2/klein/9b":
+    if source() == "fal" and config.get("FAL_MODEL", FAL) == FAL:
         usd = round(sum(0.011 * (1.33 + len(references(data, s)[0])) for s in left), 2)
+    elif source() == "fal" and "flux-3/klein" in config.get("FAL_MODEL"):
+        usd = round(0.011 * len(left), 2)
+    elif source() in ("kaggle", "local"):
+        usd = 0
     return {"left": len(left), "usd": usd, "source": source()}
 
 
@@ -160,7 +185,10 @@ def references(data: dict, scene: dict) -> tuple[list[dict], list[str]]:
         picture = art.get(people.get(name, {}).get("art"))
         if not picture or len(chosen) >= most():
             continue
-        if picture in chosen:  # hai người cùng một tranh
+        if box := (picture.get("boxes") or {}).get(name):  # tranh nhiều người: chỉ gửi phần có người này
+            chosen.append({**picture, "box": box})
+            notes.append(f"shows the character {name}")
+        elif picture in chosen:  # hai người cùng một tranh
             notes[chosen.index(picture)] += f" and {name}"
         else:
             chosen.append(picture)
@@ -204,12 +232,30 @@ def checked(data: bytes) -> bytes:
     return out.getvalue()
 
 
+def sample(key: str, art: dict, size: int = 1024) -> bytes:
+    """Tranh mẫu thu nhỏ; tranh nhiều người thì cắt lấy một người, chừa chút lề."""
+    data = (project.folder(key) / "art" / art["file"]).read_bytes()
+    if box := art.get("box"):
+        with Image.open(io.BytesIO(data)) as picture:
+            x0, y0, x1, y1 = box
+            dx, dy = (x1 - x0) * 0.05, (y1 - y0) * 0.05
+            w, h = picture.size
+            part = picture.convert("RGB").crop((round(max(0, x0 - dx) * w), round(max(0, y0 - dy) * h), round(min(1, x1 + dx) * w), round(min(1, y1 + dy) * h)))
+            if min(part.size) < 512:  # người nhỏ trong tranh lớn: phóng lên cho model nhìn rõ
+                scale = 512 / min(part.size)
+                part = part.resize((round(part.width * scale), round(part.height * scale)), Image.LANCZOS)
+            out = io.BytesIO()
+            part.save(out, "JPEG", quality=95)
+            data = out.getvalue()
+    return small(data, size)
+
+
 def paint(key: str, prompt: str, art: list[dict]) -> bytes:
     name = source()
     if not name:
         raise NotReady("Chưa có nguồn vẽ tranh. Vào Cài đặt để dán khóa, hoặc tự đưa ảnh vào từng cảnh")
     data = project.load(key)
-    refs = [small((project.folder(key) / "art" / a["file"]).read_bytes(), 1024) for a in art]
+    refs = [sample(key, a) for a in art]
     return checked(SOURCES[name](prompt, refs, data["shape"] == "tall"))
 
 
@@ -232,42 +278,109 @@ def keep(key: str, number: int, picture: bytes) -> None:
         (base / old[0]).unlink(missing_ok=True)
 
 
-def portraits(key: str) -> None:
-    """Người xuất hiện nhiều lần mà chưa có tranh gốc thì vẽ một tranh chân dung trước, rồi dùng làm mẫu cho mọi cảnh."""
-    data = project.load(key)
+def unseen(data: dict) -> list[tuple[dict, str, list[dict]]]:
+    """[(nhân vật, lời nhắc, tranh lấy nét)] cho người xuất hiện nhiều lần mà chưa có tranh gốc: vẽ chân dung trước rồi dùng làm mẫu cho mọi cảnh."""
     waiting = [s for s in data["scenes"] if not s["picture"] and not s["original"]]
+    style = next((a for a in data["art"] if not a.get("text") and not a.get("made")), None)
+    out = []
     for person in data["people"]:
-        times = sum(person["name"] in s["people"] for s in waiting)
-        if person.get("art") or times < 2 or not most():
+        if person.get("art") or sum(person["name"] in s["people"] for s in waiting) < 2 or not most():
             continue
+        out.append((person, "\n".join([*(["Reference image 1 shows only the art style to imitate; do not copy its characters."] if style else []),
+                                       f"Character reference illustration of one person, {person['name']}: {person.get('look') or person.get('role', '')}",
+                                       "Upper body, facing the viewer, neutral expression, plain light background, full outfit clearly visible.",
+                                       f"Art style: {data['style'] or STYLE}.", "No text, no letters, no watermark, only one person."]), [style] if style else []))
+    return out
+
+
+def keep_portrait(key: str, name: str, picture: bytes) -> None:
+    record = project.add_art(key, picture, name)
+
+    def change(p):
+        next(a for a in p["art"] if a["id"] == record["id"]).update(who=[name], made=True, seen=True, solo=True, about=f"Chân dung mẫu của {name}")
+        for q in p["people"]:
+            if q["name"] == name:
+                q["art"] = record["id"]
+
+    project.edit(key, change)
+
+
+def portraits(key: str) -> None:
+    for person, prompt, style in unseen(project.load(key)):
         log.info("Đang vẽ chân dung mẫu: %s", person["name"])
-        style = next((a for a in data["art"] if not a.get("text") and not a.get("made")), None)
-        prompt = "\n".join([*(["Reference image 1 shows only the art style to imitate; do not copy its characters."] if style else []),
-                            f"Character reference illustration of one person, {person['name']}: {person.get('look') or person.get('role', '')}",
-                            "Upper body, facing the viewer, neutral expression, plain light background, full outfit clearly visible.",
-                            f"Art style: {data['style'] or STYLE}.", "No text, no letters, no watermark, only one person."])
         try:
-            picture = paint(key, prompt, [style] if style else [])
+            keep_portrait(key, person["name"], paint(key, prompt, style))
         except NotReady:
             raise
         except RuntimeError as error:
             log.warning("Chưa vẽ được chân dung %s: %s", person["name"], error)
-            continue
-        record = project.add_art(key, picture, person["name"])
 
-        def change(p):
-            next(a for a in p["art"] if a["id"] == record["id"]).update(who=[person["name"]], made=True, seen=True, solo=True, about=f"Chân dung mẫu của {person['name']}")
-            for q in p["people"]:
-                if q["name"] == person["name"]:
-                    q["art"] = record["id"]
 
-        project.edit(key, change)
+def failed_scene(key: str, number: int, why: str) -> None:
+    project.edit(key, lambda p: [s.update(error=why[:300]) for s in p["scenes"] if s["id"] == number])
+
+
+def batch(key: str, only: list[int] | None) -> int:
+    """Kaggle: gửi mọi tranh trong một lô, cả chân dung mẫu, vì mỗi lần mở máy GPU mất nhiều phút."""
+    failed, count = [], []
+
+    def arrived(name: str, picture: bytes | None, why: str) -> None:
+        kind, number = name[0], int(name[1:-4])
+        try:
+            if picture is None:
+                raise RuntimeError(why)
+            picture = checked(picture)
+            if kind == "s":
+                keep(key, number, picture)
+            else:
+                person = project.load(key)["kaggle"]["people"][str(number)]
+                keep_portrait(key, person, picture)
+        except (RuntimeError, ValueError) as error:
+            failed.append(name)
+            if kind == "s":
+                failed_scene(key, number, str(error))
+        count.append(name)
+
+    try:
+        if remote.collect(key, arrived) and only is not None:
+            only = [n for n in only if f"s{n}.jpg" not in count]  # vừa lấy về rồi
+        data = project.load(key)
+        size = {"width": 864, "height": 1536} if data["shape"] == "tall" else {"width": 1536, "height": 864}
+        items, files, people = [], {}, {}
+
+        def refs(art: list[dict]) -> list[str]:
+            names = []
+            for a in art:
+                if a.get("later"):
+                    names.append(a["file"])
+                    continue
+                name = f"r{a['id']}{'-' + '-'.join(str(round(v * 100)) for v in a['box']) if a.get('box') else ''}.jpg"
+                files.setdefault(name, sample(key, a, 896))
+                names.append(name)
+            return names
+
+        for n, (person, prompt, style) in enumerate(unseen(data) if only is None else [], 1):
+            items.append({"name": f"p{n}.jpg", "prompt": prompt, "refs": refs(style), "width": 896, "height": 1152})
+            people[str(n)] = person["name"]
+            data["art"].append({"id": -n, "file": f"p{n}.jpg", "who": [person["name"]], "later": True, "about": "", "solo": True})
+            person["art"] = -n
+        for s in data["scenes"]:
+            if s["id"] in only if only is not None else not s["picture"] and not s["original"]:
+                art, notes = references(data, s)
+                items.append({"name": f"s{s['id']}.jpg", "prompt": describe(data, s, notes), "refs": refs(art), **size})
+        if items:
+            remote.run(key, items, files, people, arrived)
+    except remote.Refused as error:
+        raise NotReady(str(error)) from None
+    return len(failed)
 
 
 def draw(key: str, only: list[int] | None = None) -> int:
     """Vẽ các cảnh chưa có tranh, hoặc vẽ lại những cảnh được chọn. Trả về số cảnh lỗi."""
     if not source():
         raise NotReady("Chưa có nguồn vẽ tranh. Vào Cài đặt để dán khóa, hoặc tự đưa ảnh vào từng cảnh")
+    if source() == "kaggle":
+        return batch(key, only)
     if only is None:
         portraits(key)
     data = project.load(key)
@@ -287,7 +400,7 @@ def draw(key: str, only: list[int] | None = None) -> int:
         except Exception as error:  # một cảnh lỗi không được làm hỏng cả lượt
             text = str(error) if isinstance(error, (RuntimeError, ValueError)) else type(error).__name__
             failed.append(text)
-            project.edit(key, lambda p: [s.update(error=text[:300]) for s in p["scenes"] if s["id"] == scene["id"]])
+            failed_scene(key, scene["id"], text)
         log.info("Đang vẽ tranh %s/%s", len(done) + len(failed), len(todo))
 
     log.info("Đang vẽ tranh 0/%s", len(todo))

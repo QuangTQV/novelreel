@@ -2,6 +2,8 @@ import base64
 import io
 import json
 import re
+import shutil
+import subprocess
 import threading
 import time
 import zipfile
@@ -13,7 +15,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from novelreel import book, config, images, llm, project, render, settings, stop, story, tts, web
+from novelreel import book, config, images, llm, project, remote, render, settings, stop, story, tts, web, worker
 
 TEXT = """Chương 1: Cơn mưa
 Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
@@ -495,3 +497,132 @@ def test_running_job_can_be_stopped(tmp_path, monkeypatch):
             break
         time.sleep(0.01)
     assert "Đã dừng" in web.STATE["done"]
+
+
+# --- vẽ bằng GPU của Kaggle, tranh mẫu cắt riêng ---
+
+def group_art(tmp_path, monkeypatch):
+    """Dự án có một tranh chung của Lan (bên trái, đỏ) và Minh (bên phải, xanh)."""
+    fake_ai(monkeypatch, reading=READ, cutting=cutting,
+            seeing={"pictures": [{"n": 1, "who": ["Lan", "Minh"], "about": "hai người", "solo": False, "text": False,
+                                  "boxes": {"Lan": [0, 0, 480, 1000], "Minh": [520, 0, 1000, 1000], "Ai đó": [0, 0, 9, 9]}}], "style": "ink"})
+    key = project.create(novel(tmp_path), mode="full", last=2)
+    picture = Image.new("RGB", (1200, 900), "red")
+    picture.paste("blue", (600, 0, 1200, 900))
+    out = io.BytesIO()
+    picture.save(out, "PNG")
+    project.add_art(key, out.getvalue(), "chung.png")
+    story.script(key)
+    project.edit(key, lambda p: [s.update(people=["Lan", "Minh"]) for s in p["scenes"]])
+    return key
+
+
+def test_group_art_is_cut_into_one_person_each(tmp_path, monkeypatch):
+    key = group_art(tmp_path, monkeypatch)
+    data = project.load(key)
+    art, notes = images.references(data, data["scenes"][0])
+    assert len(art) == 2 and notes == ["shows the character Lan", "shows the character Minh"]
+    left, right = (Image.open(io.BytesIO(images.sample(key, a))).resize((1, 1), Image.BOX).getpixel((0, 0)) for a in art)
+    assert left[0] > 200 > 60 > left[2] and right[2] > 200 > 60 > right[0]
+
+
+class Kaggle:
+    """Công cụ dòng lệnh Kaggle giả: chạy đúng worker.py với model giả."""
+
+    def __init__(self, monkeypatch, tmp_path, break_names=()):
+        self.calls, self.input, self.out, self.broken, self.states = [], tmp_path / "in", tmp_path / "out", break_names, ["QUEUED", "RUNNING", "COMPLETE"]
+        monkeypatch.setenv("KAGGLE_API_TOKEN", "t")
+        monkeypatch.setattr(remote, "WAIT", 0)
+        monkeypatch.setattr(remote, "cli", self.cli)
+
+    def cli(self, *args, timeout=0):
+        self.calls.append(args)
+        match args[:2]:
+            case ("config", _):
+                return True, "- username: ai-do"
+            case ("datasets", "create"):
+                shutil.copytree(args[3], self.input)
+                return True, "Your private Dataset is being created."
+            case ("datasets", "status"):
+                return True, "ready"
+            case ("kernels", "push"):
+                self.meta = json.loads((Path(args[3]) / "kernel-metadata.json").read_text())
+                return True, "Kernel version 1 successfully pushed."
+            case ("kernels", "status"):
+                return True, f'x has status "KernelWorkerStatus.{self.states.pop(0) if len(self.states) > 1 else self.states[0]}"'
+            case ("kernels", "output"):
+                self.job = json.loads((self.input / "job.json").read_text(encoding="utf-8"))
+
+                def paint(item, refs):
+                    if item["name"] in self.broken:
+                        raise ValueError("hỏng")
+                    return Image.new("RGB", (item["width"], item["height"]), "orange")
+
+                worker.draw_all(self.job, str(self.input), str(args[4]), [paint, paint], time.time() + 60)
+                return True, ""
+        return True, ""
+
+
+def test_kaggle_draws_portraits_and_scenes_in_one_private_batch(tmp_path, monkeypatch):
+    fake_ai(monkeypatch, reading=READ, cutting=cutting)
+    key = project.create(novel(tmp_path), mode="full", last=2)
+    story.script(key)
+    kaggle = Kaggle(monkeypatch, tmp_path)
+    assert images.source() == "kaggle" and images.draw(key) == 0
+    data = project.load(key)
+    assert all(s["picture"] for s in data["scenes"]) and data["art"][0]["made"] and data["people"][0]["art"] == 1 and "kaggle" not in data
+    assert kaggle.meta["is_private"] == "true" and kaggle.meta["machine_shape"] == "NvidiaTeslaT4"
+    assert kaggle.job["items"][0]["name"] == "p1.jpg" and kaggle.job["items"][1]["refs"] == ["p1.jpg"] and kaggle.job["items"][1]["width"] == 1536
+    assert sum(c[1] == "push" for c in kaggle.calls) == 1 and [c[0] for c in kaggle.calls if c[1] == "delete"] == ["kernels", "datasets"]
+
+
+def test_kaggle_batch_is_picked_up_after_a_stop(tmp_path, monkeypatch):
+    key = ready(tmp_path, monkeypatch)
+    kaggle = Kaggle(monkeypatch, tmp_path)
+    real = remote.wait
+    monkeypatch.setattr(remote, "wait", lambda *a: (_ for _ in ()).throw(stop.Stopped()))
+    with pytest.raises(stop.Stopped):
+        images.draw(key)
+    assert project.load(key)["kaggle"]["kernel"].startswith("ai-do/novelreel-") and not any(c[1] == "delete" for c in kaggle.calls)
+    monkeypatch.setattr(remote, "wait", real)
+    assert images.draw(key) == 0 and all(s["picture"] for s in project.load(key)["scenes"])
+    assert sum(c[1] == "push" for c in kaggle.calls) == 1
+
+
+def test_kaggle_failures_are_explained(tmp_path, monkeypatch):
+    fake_ai(monkeypatch, reading=READ, cutting=cutting)
+    key = project.create(novel(tmp_path), mode="full", last=2)
+    story.script(key)
+    Kaggle(monkeypatch, tmp_path, break_names=("p1.jpg",))
+    assert images.draw(key) > 1
+    assert "chân dung" in project.load(key)["scenes"][0]["error"]
+    monkeypatch.setattr(remote, "cli", lambda *a, **k: (_ for _ in ()).throw(remote.Refused("Token Kaggle không đúng")))
+    with pytest.raises(images.NotReady, match="Token"):
+        images.draw(key)
+
+
+def test_kaggle_token_is_never_on_the_command_line(monkeypatch):
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "bi-mat")
+    seen = {}
+
+    def run(args, **options):
+        seen.update(args=args, env=options["env"])
+        return subprocess.CompletedProcess(args, 1, "Authentication required to call the Kaggle API.", "")
+
+    monkeypatch.setattr(stop, "run", run)
+    with pytest.raises(remote.Refused, match="Token"):
+        remote.account()
+    assert "bi-mat" not in " ".join(seen["args"]) and seen["env"]["KAGGLE_API_TOKEN"] == "bi-mat" and "pythonw" not in seen["args"][0]
+
+
+def test_flux_3_and_local_server_requests(monkeypatch):
+    monkeypatch.setenv("FAL_KEY", "k")
+    monkeypatch.setenv("FAL_MODEL", "blackforestlabs/flux-3/klein")
+    api = Api(monkeypatch, lambda n: (200, {"images": [{"url": images._uri(jpeg())}]}))
+    images.fal("p", [b"r"], False)
+    images.fal("p", [], False)
+    assert api.calls[0][0].endswith("/klein/edit-image") and api.calls[1][0].endswith("/klein/text-to-image") and api.calls[0][2]["json"]["enable_prompt_expansion"] is False
+    monkeypatch.setenv("LOCAL_IMAGE_URL", "http://127.0.0.1:1234/v1")
+    api = Api(monkeypatch, lambda n: (200, B64))
+    images.local("p", [], True)
+    assert api.calls[0][0] == "http://127.0.0.1:1234/v1/images/generations" and "Authorization" not in api.calls[0][1]
