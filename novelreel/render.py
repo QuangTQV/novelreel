@@ -23,6 +23,8 @@ from . import sound as soundscape
 log = logging.getLogger("novelreel.render")
 FPS = 30
 FADE = 0.7
+EARLY = 0.15  # khung hiện ra sớm hơn chữ nhắc tới nó chừng này giây
+BRIEF = 1.0  # khung truyện tranh nào cũng được nhìn ít nhất chừng này giây
 PAUSE = 0.35  # nghỉ sau mỗi cảnh
 CHAPTER_PAUSE = 1.2
 FONTS = ("C:/Windows/Fonts/segoeuib.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -159,8 +161,46 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 # --- hình ---
 
+def thin(found: list, most: int) -> list:
+    """Bỏ bớt cho kịp nhìn, giữ khung đầu và khung cuối vì cao trào hay nằm ở cuối."""
+    if len(found) <= most:
+        return found
+    return [found[round(n * (len(found) - 1) / (most - 1))] for n in range(most)] if most > 1 else found[-1:]
+
+
+def moments(text: str, words: list, length: float, phrases: list[str]) -> list[float]:
+    """Giây từng khung hiện ra: đúng lúc giọng đọc tới cụm từ của khung đó. Khung không khớp được thì chia đều khoảng giữa."""
+    count, known, low = len(phrases), spots(text, words), text.lower()
+    least = min(BRIEF, length / count)
+    out: list[float | None] = [0.0] + [None] * (count - 1)
+    at, last = 0, 0
+    for n in range(1, count):
+        found = low.find(phrases[n].lower(), at) if phrases[n] else -1
+        begin = next((s for where, s, _ in known if where >= found), None) if found >= 0 else None
+        if begin is None:
+            continue
+        begin -= EARLY
+        if begin >= out[last] + least * (n - last) and begin <= length - least * (count - n):
+            out[n], at, last = begin, found + 1, n
+    marks = [n for n, t in enumerate(out) if t is not None] + [count]
+    for a, b in zip(marks, marks[1:]):
+        end = out[b] if b < count else length
+        for n in range(a + 1, b):
+            out[n] = out[a] + (end - out[a]) * (n - a) / (b - a)
+    return out
+
+
+def soften(shots: list) -> list:
+    """Hòa hình không được dài hơn nửa khung, và chuyển động của khung trước chạy tiếp cho tới khi tan hết."""
+    for before, shot in zip(shots, shots[1:]):
+        shot.fade = min(shot.fade, (shot.end - shot.start) / 2)
+        before.tail = shot.fade
+    return shots
+
+
 class Shot:
     """Một tranh trong một khoảng thời gian, kèm chuyển động chậm."""
+    fade = tail = FADE  # giây hòa từ hình trước vào, giây còn chạy tiếp sau khi hình sau hiện ra
 
     def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int, effect: str = "", close: bool = False, faces: list | None = None):
         self.path, self.size, self.start, self.end, self.number, self.effect, self.close, self.faces = path, size, start, end, number, effect, close, faces
@@ -190,7 +230,7 @@ class Shot:
         tall, wide = picture.shape[:2]
         full = min(wide / width, tall / height)  # khung nhìn rộng nhất còn nằm trong tranh
         move = self.moves[self.number % len(self.moves)]
-        progress = min(1, max(0, (now - self.start) / (self.end - self.start + FADE)))
+        progress = min(1, max(0, (now - self.start) / (self.end - self.start + self.tail)))
         progress = progress * progress * (3 - 2 * progress)
         zoom = 1.0
         if self.close:
@@ -229,9 +269,12 @@ class Shot:
 
 
 class Panel:
-    """Một khung truyện tranh trên nền mờ: khung cao thì cuộn dọc, khung dẹt thì lia ngang, còn lại phóng chậm."""
+    """Một khung truyện tranh trên nền mờ: khung cao thì cuộn dọc, khung dẹt thì lia ngang, còn lại phóng chậm về phía nhân vật."""
+    fade = tail = FADE
 
-    def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int, right_to_left: bool = True):
+    def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int, right_to_left: bool = True, bodies: list | None = None):
+        body = max(bodies, key=lambda b: (b[2] - b[0]) * (b[3] - b[1])) if bodies else None
+        self.focus = ((body[0] + body[2]) / 2, body[1] + (body[3] - body[1]) * 0.15) if body else (0.5, 0.5)
         self.path, self.size, self.start, self.end, self.number, self.right_to_left, self.ready = path, size, start, end, number, right_to_left, None
 
     def prepare(self) -> None:
@@ -241,7 +284,7 @@ class Panel:
         back = ImageOps.fit(picture, (width // 8, height // 8)).filter(ImageFilter.GaussianBlur(6)).resize(self.size, Image.BICUBIC)
         self.back = np.asarray(ImageEnhance.Brightness(back).enhance(0.4))
         wide, tall = picture.size
-        scale, room = min(width * 0.94 / wide, height * 0.92 / tall, 3), (self.end - self.start + FADE) * 0.2  # quãng lia tối đa, để mắt kịp nhìn
+        scale, room = min(width * 0.94 / wide, height * 0.92 / tall, 3), (self.end - self.start + self.tail) * 0.2  # quãng lia tối đa, để mắt kịp nhìn
         self.move = "zoom"
         if wide * scale < width * 0.5:
             bigger = min(width * (0.56 if width > height else 0.94) / wide, height * (0.96 + room) / tall, 3)
@@ -255,19 +298,23 @@ class Panel:
 
     def frame(self, now: float) -> np.ndarray:
         (width, height), (tall, wide) = self.size, self.ready.shape[:2]
-        progress = min(1, max(0, (now - self.start) / (self.end - self.start + FADE)))
+        progress = min(1, max(0, (now - self.start) / (self.end - self.start + self.tail)))
         progress = progress * progress * (3 - 2 * progress)
         zoom, x, y = 1.0, (width - wide) / 2, (height - tall) / 2
         if self.move == "zoom":
-            zoom = 1 + 0.06 * (progress if self.number % 2 == 0 else 1 - progress)
-            x, y = (width - wide * zoom) / 2, (height - tall * zoom) / 2
+            zoom = 1 + 0.07 * (progress if self.number % 2 == 0 else 1 - progress)
+            x, y = x - (zoom - 1) * wide * self.focus[0], y - (zoom - 1) * tall * self.focus[1]
         elif self.move == "down":
             y = height * 0.02 + progress * (height * 0.96 - tall)
         else:
             along = 1 - progress if self.right_to_left else progress
             x = width * 0.02 + along * (width * 0.96 - wide)
         # Tọa độ là số thực nên chuyển động mượt, không rung từng điểm ảnh.
-        return cv2.warpAffine(self.ready, np.float64([[zoom, 0, x], [0, zoom, y]]), self.size, dst=self.back.copy(), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_TRANSPARENT)
+        image = self.back.copy()
+        a, b = max(0, int(x) - 1), max(0, int(y) - 1)  # chỉ tính phần có khung, nền giữ nguyên
+        c, d = min(width, int(x + wide * zoom) + 2), min(height, int(y + tall * zoom) + 2)
+        image[b:d, a:c] = cv2.warpAffine(self.ready, np.float64([[zoom, 0, x - a], [0, zoom, y - b]]), (c - a, d - b), dst=image[b:d, a:c].copy(), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_TRANSPARENT)
+        return image
 
 
 @lru_cache(maxsize=2)
@@ -293,8 +340,9 @@ def framings(shots: list[Shot]) -> list[Shot]:
 def frame_at(shots: list[Shot], index: int, now: float) -> bytes:
     image = shots[index].frame(now)
     since = now - shots[index].start
-    if index and since < FADE:
-        image = cv2.addWeighted(shots[index - 1].frame(now), 1 - since / FADE, image, since / FADE, 0)
+    fade = shots[index].fade
+    if index and since < fade:
+        image = cv2.addWeighted(shots[index - 1].frame(now), 1 - since / fade, image, since / fade, 0)
     return image.tobytes()
 
 
@@ -331,12 +379,39 @@ def timeline(key: str, data: dict) -> tuple[list[dict], float]:
     for n, scene in enumerate(data["scenes"]):
         path = voice_file(key, data, scene)
         after = data["scenes"][n + 1] if n + 1 < len(data["scenes"]) else None
-        pause = CHAPTER_PAUSE if after is None or after["chapter"] != scene["chapter"] else PAUSE
+        pause = CHAPTER_PAUSE if after is None or chapter_of(data, after) != chapter_of(data, scene) else PAUSE
         said = seconds_of(path)
         length = round((said + pause) * FPS) / FPS
         out.append({"scene": scene, "audio": path, "start": clock, "said": said, "length": length, "words": json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))})
         clock += length
     return out, clock
+
+
+def chapter_of(data: dict, scene: dict) -> int:
+    """Chương để hiện tên và nghỉ dài. Review thì liền mạch nên không có."""
+    return scene["chapter"] or (scene.get("at") or 0 if data.get("manga") and data["mode"] == "full" else 0)
+
+
+def panels(key: str, data: dict, plan: list[dict], first: Path, size: tuple[int, int]) -> list[Panel]:
+    """Các khung truyện theo lời đọc. Cảnh căng thẳng thì cắt thẳng, trong một cảnh thì hòa nhanh, sang chương mới thì hòa chậm."""
+    shots: list[Panel] = []
+    known = {p["id"]: p for p in data["panels"]}
+    chapter = None
+    for item in plan:
+        scene = item["scene"]
+        found = [(n, path) for n in scene.get("panels", []) if (path := comic.path_of(key, data, n))]
+        found = thin(found, max(1, int(item["length"] / 1.6))) or [(0, shots[-1].path if shots else first)]
+        times = moments(scene["voice"], item["words"], item["length"], [(scene.get("cues") or {}).get(str(n), "") for n, _ in found]) + [item["length"]]
+        for n, (number, path) in enumerate(found):
+            start, end = item["start"] + times[n], item["start"] + times[n + 1]
+            if shots and shots[-1].path == path:
+                shots[-1].end = end
+                continue
+            shot = Panel(path, size, start, end, len(shots), data["direction"] == "rtl", known.get(number, {}).get("bodies"))
+            shot.fade = FADE if n == 0 and chapter_of(data, scene) != chapter else 0 if scene.get("mood") == "tense" else 0.2 if n else 0.35
+            shots.append(shot)
+        chapter = chapter_of(data, scene)
+    return soften(shots)
 
 
 def music() -> Path | None:
@@ -347,12 +422,15 @@ def music() -> Path | None:
 def about(key: str, data: dict, plan: list[dict]) -> str:
     """Mô tả để đăng YouTube, có mốc từng chương nếu video gồm nhiều chương."""
     titles = {c["number"]: c["title"] for c in project.chapters(key)}
-    marks, last = [], None
-    for item in plan:
-        chapter = item["scene"]["chapter"]
-        if chapter and chapter != last:
-            marks.append(f"{_clock(item['start'], '.')[:8]} {titles.get(chapter, '')}")
+    marks, last = [], 0
+    end = plan[-1]["start"] + plan[-1]["length"] if plan else 0
+    for item in plan if data["mode"] != "quick" else []:
+        chapter = item["scene"]["chapter"] or item["scene"].get("at") or 0
+        start = item["start"] if marks else 0  # YouTube đòi mốc đầu ở 0:00, các mốc cách nhau từ 10 giây
+        if chapter > last and end - start >= 10 and (not marks or start - marks[-1][0] >= 10):
+            marks.append((start, titles.get(chapter, "")))
             last = chapter
+    marks = [f"{_clock(start, '.')[:8]} {title}" for start, title in marks]
     return "\n".join([data["title"], "", f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. Hình ảnh thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
 
 
@@ -403,16 +481,7 @@ def render(key: str) -> Path:
     size = project.SIZES[data["shape"]]
     plan, total = timeline(key, data)
     first = next(p for p in pictures if p)
-    shots: list[Shot] = []
-    for item in plan if data.get("manga") else []:
-        found = [p for p in (comic.path_of(key, data, n) for n in item["scene"].get("panels", [])) if p] or [shots[-1].path if shots else first]
-        found = found[:max(1, int(item["length"] / 1.6))]  # không lướt nhanh tới mức không kịp nhìn
-        for n, picture in enumerate(found):
-            start, end = (item["start"] + item["length"] * (n + i) / len(found) for i in (0, 1))
-            if shots and shots[-1].path == picture:
-                shots[-1].end = end
-            else:
-                shots.append(Panel(picture, size, start, end, len(shots), data["direction"] == "rtl"))
+    shots: list = panels(key, data, plan, first, size) if data.get("manga") else []
     for item, picture in zip([] if data.get("manga") else plan, pictures):
         picture = picture or (shots[-1].path if shots else first)  # cảnh thiếu tranh thì giữ tranh trước
         aim = item["scene"].get("aim") or {}
@@ -420,15 +489,15 @@ def render(key: str) -> Path:
             shots[-1].end = item["start"] + item["length"]
         else:
             shots.append(Shot(picture, size, item["start"], item["start"] + item["length"], len(shots), item["scene"].get("effect", ""), faces=aim["faces"] if aim.get("of") == picture.name else None))
-    shots = shots if data.get("manga") else framings(shots)
+    shots = shots if data.get("manga") else soften(framings(shots))
     lines, titles, named = [], [], {c["number"]: c["title"] for c in project.chapters(key)}
     room = 26 if data["shape"] == "tall" else 64
     room = room // 2 if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", data["scenes"][0]["voice"]) else room
     last = None
     for item in plan:
         lines += [(t, round(a + item["start"], 3), round(b + item["start"], 3)) for t, a, b in captions(item["scene"]["voice"], item["words"], item["said"] + 0.15, room)]
-        if item["scene"]["chapter"] and item["scene"]["chapter"] != last:
-            last = item["scene"]["chapter"]
+        if (chapter := chapter_of(data, item["scene"])) and chapter != last:
+            last = chapter
             titles.append((named.get(last, ""), item["start"] + 0.2, item["start"] + min(4, item["length"])))
     work = base / "work"
     work.mkdir(exist_ok=True)

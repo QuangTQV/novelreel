@@ -250,8 +250,9 @@ def describe(data: dict, scene: dict, notes: list[str]) -> str:
     if notes:
         lines.append("Keep each character's face, hairstyle, hair color, eye color, outfit and any hat or accessories identical to their reference, but draw a new pose, expression and composition for this scene.")
     lines.append(f"Scene: {scene['image']}")
-    if scene["people"]:
-        lines.append(f"Draw each of these characters exactly once, never duplicated: {', '.join(scene['people'])}." + (" Each keeps only their own hair, hat and clothes; do not mix them." if len(scene["people"]) > 1 else ""))
+    if cast := scene["people"]:
+        count = ("one", "two", "three", "four")[min(len(cast), 4) - 1]
+        lines.insert(0, f"Exactly {count} main character{'s' * (len(cast) > 1)} in the picture, each seen once: {', '.join(cast)}." + (" Each wears only their own hair, hat and clothes." if len(cast) > 1 else ""))
     chapter = scene.get("at") or scene["chapter"]
     for name in scene["people"]:
         text = look_at(people.get(name, {}), chapter)
@@ -268,7 +269,7 @@ def describe(data: dict, scene: dict, notes: list[str]) -> str:
     lines.append(f"Art style: {data['style'] or STYLE}.")
     if scene.get("fix"):
         lines.append(f"Important: {scene['fix']}")
-    lines.append("A single full-frame illustration whose background scenery fills the whole canvas, no blank areas. No text, no letters, no speech bubbles, no watermark, no signature, no panels, no border.")
+    lines.append("A single full-frame illustration whose background scenery fills the whole canvas edge to edge, clean artwork free of any lettering.")
     return "\n".join(lines)
 
 
@@ -411,8 +412,9 @@ def cast(key: str) -> int:
 
 CHECKING = """Bạn kiểm tra tranh minh họa vừa vẽ cho video kể truyện, trước khi đăng. Các tranh theo đúng thứ tự được đánh số, kèm nội dung cần vẽ và ngoại hình nhân vật.
 Trả về JSON: {"bad": [{"n": số tranh, "why": "lỗi gì, tiếng Việt, một câu ngắn", "fix": "chỉ dẫn vẽ lại bằng tiếng Anh, tả điều PHẢI có, một câu"}]}; tranh ổn thì không ghi, không có lỗi thì để [].
-Chỉ báo lỗi người xem sẽ thấy ngay: thiếu nhân vật chính, một nhân vật xuất hiện hai lần, hai nhân vật bị vẽ giống hệt nhau, người chỉ còn bóng đen hoặc thiếu đầu, thừa tay chân, mặt méo,
-sai hẳn con vật hoặc giới tính, có chữ hay vết gấp giữa tranh, nền để trắng trống, bị chia thành nhiều khung, tranh trái hẳn nội dung. Khác biệt nhỏ về màu, góc nhìn, đồ vật, biểu cảm thì bỏ qua."""
+Với từng tranh, hãy đếm số nhân vật thấy rõ rồi so với danh sách, và so từng người với ảnh mẫu của họ nếu có (ảnh mẫu nằm sau các tranh, không phải tranh cần kiểm tra).
+Chỉ báo lỗi người xem sẽ thấy ngay: có người lạ đứng cạnh nhân vật chính mà nội dung không nhắc, thiếu nhân vật chính, một nhân vật xuất hiện hai lần, hai nhân vật bị vẽ giống hệt nhau, người chỉ còn bóng đen hoặc thiếu đầu, thừa tay chân, mặt méo,
+sai hẳn con vật hoặc giới tính, có chữ hay vết gấp giữa tranh, sai hẳn trang phục hoặc kiểu tóc so với ảnh mẫu, nền để trắng trống, bị chia thành nhiều khung, tranh trái hẳn nội dung. Khác biệt nhỏ về màu, góc nhìn, đồ vật, biểu cảm thì bỏ qua."""
 
 
 def review(key: str, numbers: list[int]) -> dict[int, dict]:
@@ -423,8 +425,12 @@ def review(key: str, numbers: list[int]) -> dict[int, dict]:
 
     def look(batch: list[dict]) -> None:
         listing = "\n".join(f"Tranh {n}: {s['image']}\n" + "".join(f"  {name}: {(look_at(people.get(name, {}), s.get('at') or s['chapter']))[:260]}\n" for name in s["people"]) for n, s in enumerate(batch, 1))
+        art = {a["id"]: a for a in data["art"]}
+        known = [(name, art[people[name]["art"]]) for name in dict.fromkeys(n for s in batch for n in s["people"]) if people.get(name, {}).get("art") in art][:6]
+        listing += "".join(f"\nẢnh {len(batch) + n} là ảnh mẫu của {name}" for n, (name, _) in enumerate(known, 1))
         try:
-            reply = ask(CHECKING, listing, lambda d: isinstance(d["bad"], list) or d["bad"]["x"], [small((project.folder(key) / "pictures" / s["picture"]).read_bytes(), 768) for s in batch])
+            models = [sample(key, {**a, "box": box} if (box := (a.get("boxes") or {}).get(name)) else a, 512) for name, a in known]
+            reply = ask(CHECKING, listing, lambda d: isinstance(d["bad"], list) or d["bad"]["x"], [small((project.folder(key) / "pictures" / s["picture"]).read_bytes(), 768) for s in batch] + models)
         except (RuntimeError, OSError) as error:
             log.warning("AI chưa kiểm tra được tranh: %s", error)
             return
@@ -483,11 +489,13 @@ def aim(key: str) -> None:
 
 
 def polish(key: str, numbers: list[int]) -> None:
-    """Soi tranh vừa vẽ, vẽ lại một lần cảnh hỏng, cảnh nào vẫn hỏng thì ghi chú để người dùng xem."""
+    """Soi tranh vừa vẽ, vẽ lại tối đa hai lần cảnh hỏng, cảnh nào vẫn hỏng thì ghi chú để người dùng xem."""
     if config.get("PICTURE_CHECK", "1") == "0" or not numbers:
         return
     bad = review(key, numbers)
-    if bad and source() != "kaggle":  # Kaggle mỗi lần mở máy mất nhiều phút nên chỉ ghi chú
+    for _ in range(2):
+        if not bad or source() == "kaggle":  # Kaggle mỗi lần mở máy mất nhiều phút nên chỉ ghi chú
+            break
         log.info("Vẽ lại %s tranh chưa đạt", len(bad))
         project.edit(key, lambda p: [s.update(fix=bad[s["id"]]["fix"]) for s in p["scenes"] if s["id"] in bad])
         try:
@@ -495,6 +503,7 @@ def polish(key: str, numbers: list[int]) -> None:
             bad = review(key, list(bad))
         except (NotReady, RuntimeError) as error:
             log.warning("Chưa vẽ lại được: %s", error)
+            break
     project.edit(key, lambda p: [s.update(error=f"Tranh có thể chưa đạt: {bad[s['id']]['why']}") for s in p["scenes"] if s["id"] in bad and s["picture"]])
 
 

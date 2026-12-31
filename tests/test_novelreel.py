@@ -32,6 +32,7 @@ def isolated(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(config, "ENV", tmp_path / ".env")
+    monkeypatch.setenv("PANEL_MODEL", "0")
     monkeypatch.setattr(images, "WAIT", 0)
     monkeypatch.setattr(depth, "near", lambda path: None)
     monkeypatch.setattr(llm, "complete", lambda *a: pytest.fail("không được gọi AI thật"))
@@ -888,7 +889,7 @@ def test_guessed_looks_give_way_to_the_reference_art():
     data = {"people": [person], "places": [], "style": ""}
     scene = {"people": ["Pepper"], "place": "", "image": "She waits.", "chapter": 0, "at": 2}
     with_art = images.describe(data, scene, ["shows the character Pepper"])
-    assert "brown hair" in with_art and "torn cloak" in with_art and "exactly once" in with_art
+    assert "brown hair" in with_art and "torn cloak" in with_art and with_art.startswith("Exactly one main character")
     assert "black dress" not in with_art and "green eyes" not in with_art
     assert "black dress" in images.describe(data, scene, ["shows only the art style to imitate"])
     assert "black dress" in images.describe(data, scene, ["shows the character Peppermint"])
@@ -987,7 +988,7 @@ def test_blocked_scene_is_described_more_gently_once(tmp_path, monkeypatch):
     assert all(s["image"] == "a calm wide view" and s["picture"] for s in project.load(key)["scenes"]) and voices == [s["voice"] for s in project.load(key)["scenes"]]
 
 
-def test_bad_pictures_are_drawn_again_once_then_reported(tmp_path, monkeypatch):
+def test_bad_pictures_are_drawn_again_twice_then_reported(tmp_path, monkeypatch):
     monkeypatch.setenv("CHARACTER_SHEETS", "0")
     fake_ai(monkeypatch, reading=READ, cutting=cutting, inspecting={"bad": [{"n": 1, "why": "Hai Lan", "fix": "Show exactly one Lan."}, {"n": 99}]})
     key = project.create(novel(tmp_path), mode="full", last=1)
@@ -997,7 +998,7 @@ def test_bad_pictures_are_drawn_again_once_then_reported(tmp_path, monkeypatch):
     api = Api(monkeypatch, lambda n: (200, B64))
     count = len(project.load(key)["scenes"])
     assert images.draw(key) == 0
-    assert len(api.calls) == count + 1 and "exactly one Lan" in api.calls[-1][2]["json"]["prompt"]
+    assert len(api.calls) == count + 2 and "exactly one Lan" in api.calls[-1][2]["json"]["prompt"]
     assert ["Hai Lan" in s["error"] for s in project.load(key)["scenes"]] == [True] + [False] * (count - 1)
 
 
@@ -1120,3 +1121,201 @@ def test_panel_motion_shows_both_ends(tmp_path, shape, move):
     blue = lambda f: ((f[..., 2] > 200) & (f[..., 1] < 60)).sum()
     first, last = panel.frame(0), panel.frame(6 + render.FADE)
     assert red(first) > 100 and blue(last) > 100 and first.shape == (360, 640, 3)
+
+
+def framed(size, boxes, paper=255, line=2, grain=0) -> Image.Image:
+    """Trang chỉ có viền khung mảnh, bên trong gần như trống."""
+    page = np.full((size[1], size[0]), paper, np.uint8)
+    for x0, y0, x1, y1 in boxes:
+        cv2.rectangle(page, (x0, y0), (x1, y1), 0, line)
+        cv2.circle(page, ((x0 + x1) // 2, (y0 + y1) // 2), min(x1 - x0, y1 - y0) // 4, 60, 3)
+    if grain:
+        page = np.clip(page + np.random.default_rng(1).normal(0, grain, page.shape), 0, 255).astype(np.uint8)
+    return Image.fromarray(page).convert("RGB")
+
+
+@pytest.mark.parametrize("paper,grain", [(255, 0), (215, 0), (235, 6)])
+def test_thin_frames_and_grey_paper_are_still_cut(paper, grain):
+    want = [(740, 40, 1360, 900), (40, 40, 700, 900), (40, 940, 1360, 1120), (40, 1160, 1360, 1960)]  # khung thứ ba dẹt
+    got = comic.boxes(framed((1400, 2000), want, paper, grain=grain))
+    assert len(got) == 4 and all(abs(a - b) < 40 for g, w in zip(got, want) for a, b in zip(g, w))
+
+
+def test_a_spread_is_read_page_by_page():
+    left, right = [(40, 40, 960, 700), (40, 760, 960, 1360)], [(1040, 40, 1960, 700), (1040, 760, 1960, 1360)]
+    page = framed((2000, 1400), left + right)
+    assert [b[0] > 1000 for b in comic.boxes(page, True)] == [True, True, False, False]
+    assert [b[0] > 1000 for b in comic.boxes(page, False)] == [False, False, True, True]
+
+
+def test_webtoon_panels_broken_across_files_are_joined(tmp_path):
+    long = Image.new("RGB", (400, 3000), "white")
+    for y, color in ((50, "navy"), (900, "darkred"), (1900, "darkgreen")):
+        long.paste(Image.effect_noise((360, 600), 70).convert("RGB"), (20, y))
+        long.paste(color, (100, y + 100, 200, y + 300))
+    path = tmp_path / "w.cbz"
+    with zipfile.ZipFile(path, "w") as z:
+        for n, (a, b) in enumerate(((0, 1200), (1200, 2100), (2100, 3000))):  # vết cắt nằm giữa khung hai và khung ba
+            out = io.BytesIO()
+            long.crop((0, a, 400, b)).save(out, "PNG")
+            z.writestr(f"{n}.png", out.getvalue())
+    key = project.create(path, direction="down", manga=True)
+    comic.split(key)
+    found = project.load(key)["panels"]
+    assert len(found) == 3 and all(560 < Image.open(project.folder(key) / "panels" / p["file"]).height < 700 for p in found)
+
+
+def test_missed_panels_are_asked_again_then_reported(tmp_path, monkeypatch):
+    def forgetful(user):
+        reply = seen(user)
+        reply["panels"] = [p for p in reply["panels"] if p["n"] != 3 and (p["n"] != 4 or len(reply["panels"]) < 5)]
+        return reply
+
+    asked = fake_ai(monkeypatch, panels=forgetful)
+    key = manga(tmp_path, mode="deep")
+    comic.split(key)
+    comic.read(key)
+    panels = {p["id"]: p for p in project.load(key)["panels"]}
+    assert len(asked) == 3 and asked[1][2].endswith("3, 4") and asked[2][2].endswith(": 3")
+    assert panels[4]["see"] and not panels[4]["skip"] and panels[3]["unread"] and panels[3]["skip"] and not panels[2]["unread"]
+    assert any("không đọc được 1 khung" in a and "3" in a for a in web.advice(project.load(key)))
+
+
+def test_two_names_for_one_person_can_be_merged(tmp_path, monkeypatch):
+    key = manga(tmp_path, mode="deep")
+    comic.split(key)
+
+    def fill(p):
+        p["people"] = [{"name": "Lan", "look": "girl"}, {"name": "cô bé tóc đen", "look": "black hair", "role": "nữ chính"}, {"name": "Minh"}]
+        p["pairs"] = [{"from": "cô bé tóc đen", "to": "Minh", "self": "tớ", "call": "cậu", "since": 1}]
+        p["panels"][0].update(see="Cô bé tóc đen chạy", say="cô bé tóc đen: Minh ơi!")
+    project.edit(key, fill)
+    web.save(key, {"people": [{**q, "was": q["name"], "name": q["name"].replace("cô bé tóc đen", "Lan")} for q in project.load(key)["people"]]})
+    data = project.load(key)
+    assert [q["name"] for q in data["people"]] == ["Lan", "Minh"] and data["people"][0]["aliases"] == ["cô bé tóc đen"] and data["people"][0]["role"] == "nữ chính"
+    assert data["pairs"][0]["from"] == "Lan" and data["panels"][0]["see"] == "Lan chạy" and data["panels"][0]["say"] == "Lan: Minh ơi!"
+    data["people"].append({"name": "Lan nhỏ", "aliases": []})
+    assert story.join(data, "Lan", "Lan nhỏ") and not story.join(data, "Lan", "Lan") and not story.join(data, "Lan", "không có")
+
+
+def test_identity_check_runs_once_and_survives_ai_failure(tmp_path, monkeypatch):
+    key = manga(tmp_path, mode="deep", last=1)
+
+    def fill(p):
+        p["people"] = [{"name": "Lan"}, {"name": "cô bé"}]
+        for n in range(8 - len(p["panels"])):
+            p["panels"].append({**p["panels"][0], "id": 100 + n, "chapter": 1})
+        for q in p["panels"]:
+            q.update(chapter=1, see="cô bé chạy", skip=False)
+    comic.split(key)
+    project.edit(key, fill)
+    calls = []
+    monkeypatch.setattr(comic, "ask", lambda *a: calls.append(a) or (_ for _ in ()).throw(RuntimeError("hết lượt")))
+    comic.identify(key)
+    assert len(project.load(key)["people"]) == 2
+    monkeypatch.setattr(comic, "ask", lambda *a: calls.append(a) or {"same": [{"keep": "Lan", "also": "cô bé"}], "fix": [{"n": 100, "see": "Lan ngã", "say": ""}, {"n": 999, "see": "x"}]})
+    comic.identify(key)
+    comic.identify(key)
+    data = project.load(key)
+    assert len(calls) == 2 and len(calls[1][3]) == 1 and [q["name"] for q in data["people"]] == ["Lan"]
+    assert next(q for q in data["panels"] if q["id"] == 100)["see"] == "Lan ngã" and data["panels"][0]["see"] == "Lan chạy"
+
+
+def test_address_pairs_change_with_the_chapters():
+    p = {"people": [{"name": "Nam", "aliases": ["thầy Nam"]}, {"name": "Lan", "aliases": []}]}
+    say = lambda mine, yours, a="thầy Nam": [{"from": a, "to": "Lan", "self": mine, "call": yours}]
+    story.note_pairs(p, say("tôi", "em"), 1)
+    story.note_pairs(p, say("tôi", "em"), 2)  # không đổi thì không ghi thêm
+    story.note_pairs(p, say("anh", "em"), 5)
+    story.note_pairs(p, say("x", "y", "Người lạ") + ["hỏng"], 5)
+    assert [(k["since"], k["self"]) for k in p["pairs"]] == [(1, "tôi"), (5, "anh")]
+    assert "anh" not in story.pairs_of(p, 4) and "từ chương 5 xưng anh, gọi em" in story.pairs_of(p)
+    assert story.pairs_from("Nam -> Lan: anh / em\n\n 7 : lan -> Thầy Nam : em / thầy ", p["people"])[1] == {"from": "Lan", "to": "Nam", "self": "em", "call": "thầy", "since": 7}
+    for bad in ("Nam Lan anh em", "Nam -> Ai đó: a / b"):
+        with pytest.raises(ValueError):
+            story.pairs_from(bad, p["people"])
+
+
+def test_panels_appear_when_the_voice_reaches_them():
+    text = "Lan mở cửa. Căn phòng trống không. Rồi một bóng đen lao tới."
+    words = [[w, n * 0.5, n * 0.5 + 0.4] for n, w in enumerate(text.split())]
+    times = render.moments(text, words, 8, ["Lan mở", "Căn phòng", "một bóng đen"])
+    assert times == [0, pytest.approx(1.35), pytest.approx(3.85)]
+    assert render.moments(text, words, 8, ["", "không có chữ này", "một bóng đen"]) == [0, pytest.approx(1.925), pytest.approx(3.85)]
+    assert render.moments(text, [], 9, ["", "", ""]) == [0, 3, 6]
+    assert render.moments(text, words, 8, ["", "Lan mở", "Lan mở"]) == [0, pytest.approx(8 / 3), pytest.approx(16 / 3)]  # quá sát thì chia đều
+    assert render.thin([1, 2, 3, 4, 5, 6], 3) == [1, 3, 6] or render.thin([1, 2, 3, 4, 5, 6], 3)[::2] == [1, 6]
+    assert render.thin([1, 2, 3], 1) == [3] and render.thin([1, 2], 5) == [1, 2]
+
+
+def test_transitions_follow_the_story(tmp_path):
+    key = manga(tmp_path, mode="full", last=2)
+    comic.split(key)
+    data = project.load(key)
+    plan = [{"scene": {"voice": "a", "panels": p, "chapter": 0, "at": at, "mood": mood}, "words": [], "start": n * 6.0, "length": 6.0}
+            for n, (p, at, mood) in enumerate((([1, 3], 1, "calm"), ([4], 1, "tense"), ([5], 2, "tense")))]
+    shots = render.panels(key, data, plan, None, (320, 180))
+    assert [s.fade for s in shots] == [render.FADE, 0.2, 0, render.FADE] and [s.tail for s in shots[:3]] == [0.2, 0, render.FADE]
+    data["mode"] = "deep"
+    assert render.panels(key, data, plan, None, (320, 180))[3].fade == 0  # review liền mạch, không nghỉ giữa chương
+
+
+def test_camera_leans_towards_the_person(tmp_path):
+    path = tmp_path / "p.png"
+    Image.new("RGB", (1000, 700), "white").save(path)
+    aimed = render.Panel(path, (640, 360), 0, 6, 0, bodies=[[0.7, 0.2, 0.9, 1], [0, 0, 0.1, 0.1]])
+    aimed.prepare()
+    assert aimed.focus == (pytest.approx(0.8), pytest.approx(0.32)) and aimed.move == "zoom"
+    white = lambda f: np.flatnonzero(f[180, :, 0] > 250)
+    a, b = white(aimed.frame(0)), white(aimed.frame(7))
+    assert a[0] - b[0] > 3 * (b[-1] - a[-1]) > 0  # phóng về bên phải thì mép trái lùi nhiều hơn
+
+
+def test_chapter_marks_fit_youtube_rules(tmp_path):
+    key = manga(tmp_path, mode="deep", last=2)
+    data = project.load(key)
+    scene = lambda start, at: {"start": start, "length": 20, "scene": {"chapter": 0, "at": at}}
+    chapters = [{"number": n, "title": f"Chương {n}", "text": "", "pages": []} for n in range(1, 6)]
+    (project.folder(key) / "book.json").write_text(json.dumps(chapters), encoding="utf-8")
+    project.edit(key, lambda p: p.update(last=5))
+    plan = [scene(3, 1), scene(20, 2), scene(26, 3), scene(40, 1), scene(60, 4)]
+    text = render.about(key, data, plan)
+    assert "00:00:00 Chương 1\n00:00:20 Chương 2\n00:01:00 Chương 4" in text and "Chương 3" not in text
+    assert "00:00" not in render.about(key, {**data, "mode": "quick"}, plan) and "00:00" not in render.about(key, data, plan[:2])
+
+
+def test_panel_limit_counts_each_chapter(tmp_path):
+    key = manga(tmp_path, mode="deep", last=2)
+    comic.split(key)
+    project.edit(key, lambda p: [x.update(see="x") for x in p["panels"]])
+    web.save(key, {"limit": "2"})
+    data = project.load(key)
+    assert comic.pick(data, {"panels": [{"k": 1, "on": "Lan mở"}, {"k": "K2"}, 3, 5]}, [], set()) == [1, 2, 5]
+    data["scenes"] = [{"panels": [1, 2]}]
+    assert comic.pick(data, {"panels": [3]}, [], {1, 2}) == [1]  # hết lượt thì dùng lại khung vừa chiếu
+    assert comic.cues({"panels": [{"k": 1, "on": " Lan  mở "}, {"k": 9, "on": "x"}, 3]}, [1, 3]) == {"1": "Lan mở"}
+
+
+def test_commentary_share_is_reported():
+    scenes = [{"voice": "a" * 90, "kind": "tell"}, {"voice": "b" * 10, "kind": "comment"}]
+    data = {"mode": "deep", "opinion": "hay", "rights": "own", "scenes": scenes}
+    assert web.commentary(data) == 10 and any("10%" in a for a in web.advice(data))
+    assert web.commentary({**data, "mode": "full"}) is None and web.commentary({**data, "scenes": [{"voice": "x"}]}) is None
+
+
+def test_slow_voice_server_still_follows_the_speed(tmp_path):
+    render.ffmpeg("-f", "lavfi", "-i", "sine=d=2", "-f", "wav", tmp_path / "a.wav")
+    sound = (tmp_path / "a.wav").read_bytes()
+    words = tts.in_pieces(lambda piece: sound, "Một hai ba bốn.", tmp_path / "o.mp3", 1.25)
+    assert render.seconds_of(tmp_path / "o.mp3") == pytest.approx(1.72, abs=0.12) and words[-1][2] == pytest.approx(1.6, abs=0.1)
+
+
+def test_checker_sees_the_character_reference(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    asked = fake_ai(monkeypatch, reading=READ, cutting=cutting)
+    Api(monkeypatch, lambda n: (200, B64))
+    key = project.create(novel(tmp_path), mode="full", last=1)
+    story.script(key)
+    assert images.draw(key) == 0
+    look = next(a for a in asked if a[0] == "inspecting")
+    assert "là ảnh mẫu của Lan" in look[2] and len(look[3]) == len(project.load(key)["scenes"]) + 1

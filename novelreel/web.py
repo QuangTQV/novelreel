@@ -137,7 +137,21 @@ def advice(data: dict) -> list[str]:
         out.append("Bạn chưa xác nhận có quyền dùng truyện này. Đăng công khai cần được tác giả cho phép; tranh gốc cũng có bản quyền riêng.")
     if data.get("manga") and data.get("rights") not in ("own", "free"):
         out.append("Video chiếu nhiều khung truyện dễ bị chủ sở hữu khiếu nại bản quyền, kể cả khi là review. Chỉ dùng số khung cần thiết, và ghi tên tác giả, nhà xuất bản trong mô tả.")
+    unread = [p["id"] for p in data.get("panels", []) if p.get("unread")]
+    if unread:
+        out.append(f"AI không đọc được {len(unread)} khung nên không có trong video: {', '.join(map(str, unread[:20]))}{'…' if len(unread) > 20 else ''}. Nếu là khung quan trọng, hãy thêm số khung và sửa lời ở cảnh gần nó.")
+    share = commentary(data)
+    if share is not None and share < 20:
+        out.append(f"Chỉ khoảng {share}% lời đọc là nhận xét, phân tích; còn lại là kể lại truyện. Viết nhiều hơn vào ô Nhận xét của bạn rồi viết lại kịch bản để video có góc nhìn riêng.")
     return out
+
+
+def commentary(data: dict) -> int | None:
+    """Phần trăm lời đọc là nhận xét, theo cách AI tự ghi khi viết kịch bản."""
+    marked = [s for s in data["scenes"] if s.get("kind")]
+    if data["mode"] == "full" or not marked:
+        return None
+    return round(100 * sum(len(s["voice"]) for s in marked if s["kind"] == "comment") / max(1, sum(len(s["voice"]) for s in marked)))
 
 
 def save(key: str, asked: dict) -> None:
@@ -150,19 +164,29 @@ def save(key: str, asked: dict) -> None:
             people = []
             for q in asked["people"][:200]:
                 name = line(q.get("name"), 80)
-                if name and name not in {x["name"] for x in people}:
+                twin = next((x for x in people if name and x["name"].lower() == name.lower()), None)
+                if twin:  # đặt trùng tên người khác nghĩa là hai hồ sơ của cùng một người
+                    was = line(q.get("was"), 80)
+                    twin["aliases"] = [a for a in dict.fromkeys([*twin["aliases"], *([was] if was and was != twin["name"] else []), *(line(a, 80) for a in q.get("aliases") or [] if line(a))]) if a != twin["name"]][:8]
+                    for field in ("look", "role", "address", "drawn"):
+                        twin[field] = twin[field] or line(q.get(field))
+                    if not twin["art"] and q.get("art") in art:
+                        twin.update(art=q["art"], sheet=bool(q.get("sheet")))
+                    if was and was != twin["name"]:
+                        story.rename(p, was, twin["name"])
+                elif name:
                     people.append({"name": name, "aliases": [line(a, 80) for a in q.get("aliases") or [] if line(a)][:8], "look": line(q.get("look")),
                                    "states": states(q.get("states")), "role": line(q.get("role")), "address": line(q.get("address")), "art": q.get("art") if q.get("art") in art else None,
                                    "drawn": line(q.get("drawn")), "dressed": q.get("dressed") if q.get("dressed") in art else None,
                                    "origin": q.get("origin") if q.get("origin") in art else None, "sheet": bool(q.get("sheet"))})
                     was = line(q.get("was"), 80)
                     if was and was != name:  # đổi tên thì các cảnh và tranh đổi theo
-                        for item in [*p["scenes"], *p["art"]]:
-                            field = "people" if "people" in item else "who"
-                            item[field] = [name if n == was else n for n in item[field]]
-                            if was in (item.get("boxes") or {}):
-                                item["boxes"][name] = item["boxes"].pop(was)
+                        story.rename(p, was, name)
             p["people"] = people
+        if "pairs" in asked:
+            p["pairs"] = story.pairs_from(asked["pairs"], p["people"])
+        if "limit" in asked and p.get("manga"):
+            p["limit"] = max(0, min(500, int(asked["limit"] or 0)))
         if "places" in asked:
             p["places"] = [{"name": line(q.get("name"), 80), "look": line(q.get("look"))} for q in asked["places"][:200] if line(q.get("name"))]
         for field, size in (("style", 400), ("voice", 80), ("title", 120), ("language", 40)):

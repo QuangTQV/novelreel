@@ -24,6 +24,7 @@ function overview() {
     el("label", {className: "wide"}, "Cách đọc tên riêng, mỗi dòng một tên (phụ đề vẫn hiện tên gốc)", Object.assign(el("textarea", {rows: 2, value: P.says || "", placeholder: "Kirito = Ki ri tô"}), {name: "says"})),
     P.manga ? f("direction", "Chiều đọc", el("select", {}, [["rtl", "Phải sang trái (manga)"], ["ltr", "Trái sang phải"], ["down", "Trên xuống (webtoon)"]].map(([k, v]) => el("option", {value: k, selected: k === P.direction}, v)))) : el("label", {className: "wide"}, "Nét vẽ (tiếng Anh, AI tự tả theo tranh gốc)", Object.assign(el("input", {value: P.style}), {name: "style"})),
     P.mode !== "full" && f("spoil", "Kết truyện", el("select", {}, [["all", "Kể hết"], ["hint", "Chỉ gợi mở"], ["none", "Giấu hoàn toàn"]].map(([k, v]) => el("option", {value: k, selected: k === (P.spoil || "all")}, v)))),
+    P.manga && f("limit", "Số khung tối đa mỗi chương (0 = không giới hạn)", el("input", {type: "number", min: 0, max: 500, value: P.limit || 0, title: "Có tác dụng khi viết kịch bản"})),
     f("rights", "Quyền dùng truyện", el("select", {}, [["", "Chưa chọn"], ...Object.entries(P.rightsNames)].map(([k, v]) => el("option", {value: k, selected: k === (P.rights || "")}, v)))),
     P.mode !== "full" && el("label", {className: "wide"}, "Nhận xét của bạn, AI sẽ đưa vào video", Object.assign(el("textarea", {rows: 2, value: P.opinion || ""}), {name: "opinion"})),
     el("label", {className: "wide"}, "Ghi chú cho AI", Object.assign(el("textarea", {rows: 2, value: P.notes}), {name: "notes"})),
@@ -75,7 +76,7 @@ function people() {
       el("input", {value: p.name, "aria-label": "Tên", oninput: e => mine.name = e.target.value}),
       el("textarea", {rows: 3, value: p.look || "", placeholder: "Ngoại hình (tiếng Anh)", "aria-label": "Ngoại hình", oninput: e => mine.look = e.target.value}),
       !P.manga && el("textarea", {rows: 2, value: (p.states || []).map(s => `${s.from}: ${s.look}`).join("\n"), placeholder: "Đổi ngoại hình, ví dụ\n12: school uniform, bandaged arm", "aria-label": "Ngoại hình đổi từ chương", oninput: e => mine.states = e.target.value}),
-      el("input", {value: p.address || "", placeholder: "Xưng hô", "aria-label": "Xưng hô", oninput: e => mine.address = e.target.value}),
+      el("input", {value: p.address || "", placeholder: "Ghi chú xưng hô", "aria-label": "Ghi chú xưng hô", oninput: e => mine.address = e.target.value}),
       !P.manga && el("select", {"aria-label": "Tranh mẫu", onchange: e => { mine.art = +e.target.value || null; show(); }}, el("option", {value: ""}, "chọn tranh mẫu"),
         P.art.map(a => el("option", {value: a.id, selected: a.id === p.art}, `Tranh ${a.id}${a.name ? " " + a.name : ""}${a.who.length ? " (" + a.who.join(", ") + ")" : ""}`))),
       !P.manga && el("textarea", {rows: 2, value: p.drawn || "", placeholder: "Trang phục như trong tranh gốc (tiếng Anh)", "aria-label": "Trang phục trong tranh gốc", oninput: e => mine.drawn = e.target.value}),
@@ -84,10 +85,12 @@ function people() {
         el("button", {onclick: () => { mine.gone = true; card.remove(); }}, "Bỏ"))));
     return [mine, card];
   });
+  const pairs = el("textarea", {rows: Math.min(10, (P.pairs || []).length + 2), value: (P.pairs || []).map(k => `${k.since > 1 ? k.since + ": " : ""}${k.from} -> ${k.to}: ${k.self} / ${k.call}`).join("\n")});
   const box = el("div", {className: "people"}, cards.map(c => c[1]));
   return [el("h2", {}, `Nhân vật (${P.people.length})`), !P.people.length ? el("p", {className: "soft"}, "AI sẽ lập hồ sơ khi đọc truyện.") :
-    el("p", {className: "note"}, P.manga ? "AI nhận nhân vật từ hình và lời thoại. Sửa tên, xưng hô sai ở đây rồi viết lại kịch bản." : "Tranh mẫu và ngoại hình quyết định nhân vật có giống nhau giữa các cảnh không. Hãy xem kĩ trước khi vẽ."), box,
-    P.people.length > 0 && el("button", {onclick: e => during(e.target, async () => { await post("/save/" + P.key, {people: cards.map(c => c[0]).filter(m => !m.gone)}); await refresh(); toast("Đã lưu"); })}, "Lưu nhân vật")];
+    el("p", {className: "note"}, P.manga ? "AI nhận nhân vật từ hình và lời thoại. Một người bị ghi hai tên thì đặt cho giống nhau để gộp. Sửa xong thì viết lại kịch bản." : "Tranh mẫu và ngoại hình quyết định nhân vật có giống nhau giữa các cảnh không. Hãy xem kĩ trước khi vẽ."), box,
+    P.people.length > 1 && el("label", {className: "wide"}, "Xưng hô từng cặp, mỗi dòng một chiều: Nam -> Lan: anh / em. Thêm số chương ở đầu nếu đổi từ chương đó, ví dụ 12: Nam -> Lan: tớ / cậu", pairs),
+    P.people.length > 0 && el("button", {onclick: e => during(e.target, async () => { await post("/save/" + P.key, {people: cards.map(c => c[0]).filter(m => !m.gone), pairs: pairs.value}); await refresh(); toast("Đã lưu"); })}, "Lưu nhân vật")];
 }
 
 function gallery() {
@@ -95,7 +98,7 @@ function gallery() {
     const box = el("div", {className: "art"}), used = new Set(P.scenes.flatMap(s => s.panels || []));
     const all = el("details", {ontoggle: () => { if (all.open && !box.children.length) box.append(...P.panels.map(p => el("figure", {className: p.skip ? "off" : ""},
       el("img", {src: panelSrc(p), alt: p.see || "", loading: "lazy"}), `${p.id}${used.has(p.id) ? " ✓" : ""}. ${p.see || ""}${p.say ? " | " + p.say : ""}`))); }},
-      el("summary", {}, `Các khung truyện (${P.panels.length})`), el("p", {className: "note"}, "Dấu ✓ là khung đã có trong video, khung mờ là khung AI bỏ qua (quảng cáo, ghi công)."), box);
+      el("summary", {}, `Các khung truyện (${P.panels.length})`), el("p", {className: "note"}, "Dấu ✓ là khung đã có trong video, khung mờ là khung AI bỏ qua (quảng cáo, ghi công) hoặc không đọc được."), box);
     return [all];
   }
   const add = el("input", {type: "file", accept: "image/*", multiple: true, onchange: async e => {

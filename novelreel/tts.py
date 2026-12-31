@@ -106,7 +106,7 @@ def elevenlabs(text: str, path: Path, voice: str, language: str) -> list:
     return []
 
 
-def in_pieces(fetch, text: str, path: Path) -> list:
+def in_pieces(fetch, text: str, path: Path, speed: float = 1) -> list:
     """Đọc từng cụm câu rồi nối lại, để biết đúng giờ của từng câu dù dịch vụ không báo mốc. Trong một câu thì chia theo số chữ."""
     from . import render
 
@@ -124,11 +124,11 @@ def in_pieces(fetch, text: str, path: Path) -> list:
             clock += length + GAP
         inputs = [arg for part in files for arg in ("-i", part)]
         chain = "".join(f"[{n}:a]aresample=48000,aformat=channel_layouts=mono,apad=pad_dur={GAP}[a{n}];" for n in range(len(files)))
-        render.ffmpeg(*inputs, "-filter_complex", chain + "".join(f"[a{n}]" for n in range(len(files))) + f"concat=n={len(files)}:v=0:a=1[a]", "-map", "[a]", "-b:a", "128k", "-f", "mp3", path)
+        render.ffmpeg(*inputs, "-filter_complex", chain + "".join(f"[a{n}]" for n in range(len(files))) + f"concat=n={len(files)}:v=0:a=1" + (f",atempo={speed:.3f}" if speed != 1 else "") + "[a]", "-map", "[a]", "-b:a", "128k", "-f", "mp3", path)
     finally:
         for part in files:
             part.unlink(missing_ok=True)
-    return words
+    return [[word, a / speed, b / speed] for word, a, b in words]
 
 
 GAP = 0.15  # giây nghỉ giữa các cụm câu
@@ -173,7 +173,7 @@ def vieneu(text: str, path: Path, voice: str, language: str) -> list:
             return httpx.post(f"{_vieneu_url()}/audio/speech", timeout=600, json={**body, "input": piece}).raise_for_status().content
 
     try:
-        return in_pieces(fetch, text, path)
+        return in_pieces(fetch, text, path, 1 + _rate() / 100)  # máy chủ không có tham số tốc độ
     except httpx.ConnectError:
         raise RuntimeError(f"Không nối được máy chủ VieNeu-TTS ở {_vieneu_url()}. Hãy mở nó trước, xem README") from None
 

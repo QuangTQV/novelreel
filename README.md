@@ -28,10 +28,10 @@ In full mode the AI only decides where scenes begin and end. The narration is cu
 
 Choose a CBZ, ZIP, PDF or EPUB (or a folder, from the command line) and NovelReel makes the video from **the comic's own panels**. Nothing is drawn, so no image service is needed.
 
-1. Pages are cut into panels in reading order: right to left, left to right, or top to bottom for webtoons. Pages without gutters are kept whole and scrolled.
-2. The AI looks at every page, records who does and says what in each panel, translates the dialogue if needed, and skips ads and credit pages.
-3. It writes the narration and picks the panels to show. You can change both for every scene.
-4. Tall panels scroll, wide panels pan and the rest zoom slowly over a blurred background, with voice, subtitles and music.
+1. Pages are cut into panels in reading order: right to left, left to right, or top to bottom for webtoons. A small detection model finds the panels and the people in them (132 MB, downloaded once, runs on the CPU); gutters are the fallback, and `PANEL_MODEL=0` uses gutters only. Two-page spreads are read one page at a time, and webtoon panels broken across files are joined again.
+2. The AI looks at every page, records who does and says what in each panel, translates the dialogue if needed, and skips ads and credit pages. Panels it misses are asked for again, and any that stay unread are listed for you. It then looks over each chapter once more to merge a character recorded under two names.
+3. It writes the narration and picks the panels to show. You can change both for every scene, and set the most panels to use per chapter.
+4. Each panel appears when the voice reaches the words that go with it. Tall panels scroll, wide panels pan and the rest zoom slowly towards the main character. Tense scenes cut, others dissolve, and a new chapter fades in slowly.
 
 **Full** retells the story panel by panel, **in-depth review** adds commentary and **quick review** keeps the main thread. Each folder inside a CBZ or ZIP becomes a chapter. The reading AI must accept pictures. CBR files need converting to CBZ first.
 
@@ -39,6 +39,8 @@ Choose a CBZ, ZIP, PDF or EPUB (or a folder, from the command line) and NovelRee
 python -m novelreel make manga.cbz --mode deep
 python -m novelreel make webtoon.pdf --manga --direction down --vertical
 ```
+
+Forms of address are kept for each pair of characters and can change from a given chapter. Edit them under **Nhân vật** (characters), one line per direction: `12: Nam -> Lan: anh / em`. This works for novels too.
 
 NovelReel does not download comics from websites. Showing many panels can lead to copyright claims even in a review, so use comics you have the right to use.
 
@@ -92,7 +94,7 @@ You need two things. Both are configured on the **Cài đặt** (Settings) page.
 | `agnes` | agnes-image-2.5-flash | Advertised as free; check their terms and limits |
 | `fal` | FLUX.2 klein 9B | $0.011 per megapixel, reference images included: about $0.03 to $0.05 per picture. Set `FAL_MODEL` to `blackforestlabs/flux-3/klein` for about $0.011 |
 | `gemini` | gemini-nano-banana-3 | See Google's price list |
-| `cloudflare` | FLUX.2 klein 4B on Workers AI | About 65 free pictures a day (10,000 neurons). See below |
+| `cloudflare` | FLUX.2 klein 4B on Workers AI | About 45-65 free pictures a day (10,000 neurons). See below |
 | `kaggle` | FLUX.2 klein 4B on Kaggle's GPUs | Free, personal and non-commercial use only. See below |
 | `local` | Your own server with an OpenAI-style image API | Free, needs a capable machine |
 | `openai` | gpt-image-2 | See OpenAI's price list. Any service with an OpenAI-style image API works by changing `OPENAI_IMAGE_URL` |
@@ -105,7 +107,7 @@ One video uses one image service only, because each draws in a different style.
 2. Create a Workers AI token, copy your **Account ID**, and paste both into **Cài đặt** (Settings).
 3. Choose `cloudflare` as the image source and draw as usual.
 
-The figure of 65 comes from the [price list](https://developers.cloudflare.com/workers-ai/platform/pricing/), for 1536x864 pictures with three references. When the allowance runs out, draw again the next day to continue. Character sheets and redrawn pictures count too. Cloudflare only accepts references smaller than 512x512, so small character details may suffer. Its filter sometimes blocks a harmless scene; NovelReel then rewords the scene and tries once more.
+The upper figure comes from the [price list](https://developers.cloudflare.com/workers-ai/platform/pricing/), for 1536x864 pictures with three references. When the allowance runs out, draw again the next day to continue. Character sheets and redrawn pictures count too. Cloudflare only accepts references smaller than 512x512, so small character details may suffer. Its filter sometimes blocks a harmless scene; NovelReel then rewords the scene and tries once more.
 
 ### Drawing on Google Colab by hand
 
@@ -131,8 +133,18 @@ NovelReel sends the whole batch to a **private** notebook, waits, downloads the 
 | --- | --- | --- |
 | `edge` (default) | 2 | Free, but not an official API |
 | `google` | 30 Chirp 3 HD voices | Needs a Google Cloud key. 1 million characters a month free, then $30 per million |
-| `vieneu` | 25, from three regions | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) on your computer: start their `apps/openai_speech.py` first |
+| `vieneu` | 25, from three regions | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) on your computer, see below |
 | `openai`, `elevenlabs` | Multilingual | Paid |
+
+**VieNeu** runs in its own environment (Git Bash shown; use `vieneu/bin/python` on Linux and macOS). Then set the voice source to `vieneu`:
+
+```bash
+python -m venv vieneu && vieneu/Scripts/python -m pip install vieneu==3.9.2 fastapi uvicorn python-multipart
+curl -o openai_speech.py https://raw.githubusercontent.com/pnnbao97/VieNeu-TTS/63aead5/apps/openai_speech.py
+VIENEU_BACKEND=onnx VIENEU_PRECISION=int8 vieneu/Scripts/python openai_speech.py
+```
+
+If it crashes while starting on Windows, the installed Visual C++ runtime is probably too old for the newest onnxruntime: update it, or run `vieneu/Scripts/python -m pip install onnxruntime==1.20.1`.
 
 If a name is mispronounced, write `Kirito = Ki ri tô` under **Cách đọc tên riêng** (how to say names). The voice follows it and the subtitles keep the original name.
 
@@ -155,7 +167,7 @@ python -m novelreel resume <project>                                            
 - Name art files after the characters, for example `Alice.jpg`. Otherwise the AI looks at the pictures and matches them itself.
 - Check the character sheet before drawing. The reference picture and the description matter most.
 - Before the scenes, each main character gets a full-body sheet based on the original art. Press **3a** on the project page to draw only the sheets, then approve or redraw them. `CHARACTER_SHEETS=0` skips this step.
-- After drawing, the AI inspects every picture for extra people, mixed-up characters or stray text and redraws the bad ones once. What still looks wrong is flagged for you. On Kaggle it only flags. `PICTURE_CHECK=0` turns this off.
+- After drawing, the AI inspects every picture for extra people, mixed-up characters or stray text compares them with each character's reference, and redraws the bad ones up to twice. What still looks wrong is flagged for you. On Kaggle it only flags. `PICTURE_CHECK=0` turns this off.
 - Before rendering, the AI also marks where the faces are, so close views keep heads in frame, and picks the picture for the thumbnail.
 - When a character changes clothes, gets hurt or grows up, the sheet records it by chapter, for example `12: school uniform`. The AI fills this in while reading and you can edit it.
 - Group art is cut into one reference per person, so the model does not mix up faces.
@@ -184,8 +196,11 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | AI picture check | Run on those 22 pictures: it flagged 11, and 5 were still flagged after one redraw. Four of those scenes needed a simpler description written by hand |
 | Colab notebook | Automated tests only |
 | Generated music and ambience | Levels measured, not judged by ear |
-| Google and VieNeu voices | Tested with a fake server only |
-| Manga | Run with Claude on two episodes of the open webcomic Pepper&Carrot (16 pages, 64 panels, left to right): panels, speakers and credit pages were read correctly, and an in-depth review of just under 4 minutes took 11 minutes, more than half of it waiting for the free voice and rendering. Right-to-left manga, webtoons, black-and-white pages and PDF comics: automated tests or not yet run on real books |
+| VieNeu voices | Run on the same i5-1135G7 without a GPU: about 0.6 seconds of work per second of speech. Not judged by ear |
+| Google voices | Tested with a fake server only |
+| Manga | Run with Claude on two episodes of the open webcomic Pepper&Carrot (16 pages, 64 panels, left to right): panels, speakers and credit pages were read correctly, and an in-depth review of just under 4 minutes took 11 minutes, more than half of it waiting for the free voice and rendering. Then on 26 black-and-white, right-to-left pages of *Give My Regards to Black Jack* by SHUHO SATO: 131 panels read with none missed, and a review of just under 4 minutes took under 10 minutes |
+| Finding panels | On 40 pages of that manga, the panels and their order were right on all 40, checked by eye; the earlier version managed 10. Slanted gutters, small inset panels and staggered columns can still go wrong |
+| Webtoons, two-page spreads, PDF comics | Automated tests, and one long strip put together from manga panels. Not yet run on a real webtoon |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
 | Web interface | Clicked through in Edge |
 | Agnes, fal, Gemini, OpenAI, local image servers | **Only tested against a fake server.** Requests follow each service's documentation |
@@ -211,7 +226,7 @@ uv run python -m pytest
 | --- | --- |
 | [book.py](novelreel/book.py) | Reads novel files, chapters and embedded art |
 | [story.py](novelreel/story.py) | Character sheet, scripts and scenes |
-| [comic.py](novelreel/comic.py) | Manga pages, panels and what happens in them |
+| [comic.py](novelreel/comic.py), [detect.py](novelreel/detect.py) | Manga pages, panels and what happens in them |
 | [images.py](novelreel/images.py) | Reference pictures, prompts and image services |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Voice, subtitles and video |
 | [sound.py](novelreel/sound.py) | Generated music and ambience |
@@ -221,6 +236,6 @@ uv run python -m pytest
 
 ## License
 
-[MIT](LICENSE). Libraries, AI models and voice services have their own terms. The way reference images are sent to Agnes follows [agnes-video-generator](https://github.com/lcy362/agnes-video-generator) (MIT).
+[MIT](LICENSE). Models used to find panels are credited in [NOTICE](NOTICE). Libraries, AI models and voice services have their own terms. The way reference images are sent to Agnes follows [agnes-video-generator](https://github.com/lcy362/agnes-video-generator) (MIT).
 
 The artwork in the screenshots is by [David Revoy](https://www.davidrevoy.com), from [Pepper&Carrot](https://www.peppercarrot.com), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The story shown was written for testing and is not part of the official series.

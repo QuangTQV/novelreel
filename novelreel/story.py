@@ -97,14 +97,97 @@ def merge(known: list[dict], fresh: list, fields: tuple) -> None:
                 old[field] = " ".join(str(item.get(field) or "").split())[:500]
 
 
+PAIRS = """"pairs": [{"from": "người nói", "to": "người nghe", "self": "tự xưng", "call": "gọi người kia"}]"""
+ADDRESS = """"pairs": xưng hô bằng tiếng của lời kể khi kể lại lời người này nói với người kia, hợp tuổi tác và quan hệ, ví dụ con/mẹ, tớ/cậu. Chỉ ghi cặp thật sự nói chuyện mà chưa có, hoặc vừa ĐỔI cách xưng hô."""
+
+
+def note_pairs(p: dict, fresh, chapter: int) -> None:
+    """Thêm cặp xưng hô mới. Cặp đã có ở chính chương đó thì giữ, vì có thể do người dùng sửa."""
+    names = {_same(n): q["name"] for q in p["people"] for n in (q["name"], *q.get("aliases", []))}
+    known = p.setdefault("pairs", [])
+    for item in fresh if isinstance(fresh, list) else []:
+        if not isinstance(item, dict):
+            continue
+        a, b = names.get(_same(item.get("from") or "")), names.get(_same(item.get("to") or ""))
+        mine, yours = (" ".join(str(item.get(k) or "").split())[:30] for k in ("self", "call"))
+        if not a or not b or a == b or not (mine and yours):
+            continue
+        same = [k for k in known if (k["from"], k["to"]) == (a, b) and k["since"] <= chapter]
+        now = max(same, key=lambda k: k["since"]) if same else None
+        if not now or (now["since"] < chapter and (now["self"], now["call"]) != (mine, yours)):
+            known.append({"from": a, "to": b, "self": mine, "call": yours, "since": chapter})
+
+
+def pairs_of(p: dict, last: int = 10 ** 9) -> str:
+    """Các cặp xưng hô còn hiệu lực tới chương `last`, kèm lúc thay đổi."""
+    out: dict[tuple, list] = {}
+    for k in sorted(p.get("pairs", []), key=lambda k: k["since"]):
+        if k["since"] <= last:
+            out.setdefault((k["from"], k["to"]), []).append(k)
+    return "\n".join(f"- {a} nói với {b}: " + ", ".join((f"từ chương {k['since']} " if len(ks) > 1 else "") + f"xưng {k['self']}, gọi {k['call']}" for k in ks) for (a, b), ks in out.items())
+
+
+def pairs_from(text: str, people: list[dict]) -> list[dict]:
+    """Từ các dòng người dùng sửa, dạng `3: Nam -> Lan: anh / em` (từ chương 3, Nam xưng anh, gọi Lan là em)."""
+    names, out = {_same(n): q["name"] for q in people for n in (q["name"], *q.get("aliases", []))}, []
+    for line in str(text or "").splitlines()[:400]:
+        if not line.strip():
+            continue
+        found = re.fullmatch(r"\s*(?:(\d{1,5})\s*:)?\s*(.+?)\s*->\s*(.+?)\s*:\s*([^/]+?)\s*/\s*([^/]+?)\s*", line)
+        if not found:
+            raise ValueError(f"Dòng xưng hô chưa đúng dạng “Nam -> Lan: anh / em”: {line.strip()[:60]}")
+        since, a, b, mine, yours = found.groups()
+        for name in (a, b):
+            if _same(name) not in names:
+                raise ValueError(f"Xưng hô nhắc tới “{name[:40]}”, nhưng không có nhân vật này")
+        out.append({"from": names[_same(a)], "to": names[_same(b)], "self": mine[:30], "call": yours[:30], "since": int(since or 1)})
+    return out
+
+
+def join(p: dict, keep: str, also: str) -> bool:
+    """Gộp hai hồ sơ của cùng một người: giữ tên `keep`, tên kia thành cách gọi khác, cảnh, tranh và bản ghi khung đổi theo."""
+    names = {_same(q["name"]): q for q in p["people"]}
+    mine, other = names.get(_same(keep)), names.get(_same(also))
+    if not mine or not other or mine is other:
+        return False
+    a, b = mine["name"], other["name"]
+    p["people"].remove(other)
+    mine["aliases"] = list(dict.fromkeys([*mine.get("aliases", []), b, *other.get("aliases", [])]))[:8]
+    for field in ("look", "role", "address", "art", "drawn", "dressed", "origin", "states", "sheet"):
+        if not mine.get(field) and other.get(field):
+            mine[field] = other[field]
+    rename(p, b, a)
+    return True
+
+
+def rename(p: dict, was: str, name: str) -> None:
+    for item in [*p["scenes"], *p["art"]]:
+        field = "people" if "people" in item else "who"
+        item[field] = list(dict.fromkeys(name if n == was else n for n in item[field]))
+        for place in ("boxes", "wears"):
+            if was in (item.get(place) or {}):
+                item[place].setdefault(name, item[place][was])
+                item[place].pop(was)
+    for panel in p.get("panels", []):
+        for field in ("see", "say"):
+            if panel.get(field):
+                panel[field] = re.sub(rf"(?<!\w){re.escape(was)}(?!\w)", lambda _: name, panel[field], flags=re.I)
+    for k in p.get("pairs", []):
+        k.update({side: name for side in ("from", "to") if k[side] == was})
+    seen: dict = {}
+    p["pairs"] = [seen.setdefault((k["from"], k["to"], k["since"]), k) for k in p.get("pairs", []) if k["from"] != k["to"] and (k["from"], k["to"], k["since"]) not in seen]
+
+
 READING = f"""Bạn đọc tiểu thuyết để chuẩn bị làm video có tranh minh họa. {DATA}
 Trả về JSON:
 {{"summary": "tóm tắt phần này theo đúng thứ tự diễn biến, 250-500 chữ: ai làm gì, vì sao, kết quả, bước ngoặt, câu thoại đáng nhớ",
 "events": [{{"what": "sự kiện, một câu", "from": số dòng đầu, "to": số dòng cuối, "kind": "setup" (cài cắm), "turn" (bước ngoặt), "payoff" (hé lộ, kết quả) hoặc "", "weight": 1 đến 3, 3 là không thể bỏ}}],
 "changes": [{{"name": "nhân vật", "line": số dòng, "look": "ngoại hình MỚI từ lúc này, bằng tiếng Anh: outfit, injury, hair, age", "why": "lý do, vài chữ"}}],
 "people": [{{"name": "tên chính thức", "aliases": ["cách gọi khác"], "look": "ngoại hình bằng tiếng Anh: gender, age, hair, eyes, build, clothing, distinctive marks",
-"role": "vai trò và quan hệ", "address": "tự xưng và gọi người khác thế nào"}}],
+"role": "vai trò và quan hệ"}}],
+{PAIRS},
 "places": [{{"name": "nơi chốn", "look": "tả bằng tiếng Anh, dưới 35 từ: architecture or landscape, colors, light; chỉ những gì luôn có ở đó, không ghi người và đồ vật của riêng một sự kiện"}}]}}
+{ADDRESS}
 Mỗi dòng truyện có số trong ngoặc vuông. "events": 5-15 sự kiện theo thứ tự. "changes": chỉ khi ngoại hình khác hồ sơ và kéo dài qua nhiều cảnh (đổi trang phục, bị thương, cắt tóc, lớn lên, biến hình, hoặc trở lại như cũ); không có thì để [].
 Chỉ ghi nhân vật và nơi chốn đáng vẽ. Người đã có trong hồ sơ thì dùng lại đúng tên, chỉ ghi khi có thông tin mới.
 "look" chỉ ghi điều truyện có nói; điều chưa nói mà cần để vẽ thì chọn hợp lý và ghi "(assumed)"."""
@@ -175,13 +258,14 @@ def read(key: str) -> None:
         known = "\n".join(f"- {p['name']} ({', '.join(p.get('aliases', []))}): {look_at(p, 10 ** 9)}" for p in data["people"])
         lines = lines_of(text)
         before = data["summaries"].get(str(n - 1), "")
-        reply = ask(READING, f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nHồ sơ đã có:\n{known or '(trống)'}\n\n"
+        reply = ask(READING, f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nHồ sơ đã có:\n{known or '(trống)'}\n\nXưng hô đã biết:\n{pairs_of(data) or '(trống)'}\n\n"
                              f"Nơi chốn đã có: {', '.join(p['name'] for p in data['places']) or '(trống)'}\n\nPhần trước: {before or '(đây là phần đầu)'}\n\n"
                              f"<truyen>\n{numbered(lines)}\n</truyen>", lambda d: d["summary"].strip() or _bad("thiếu summary"))
 
         def change(p):
             p["summaries"][str(n)] = reply["summary"].strip()
-            merge(p["people"], reply.get("people"), ("aliases", "look", "role", "address"))
+            merge(p["people"], reply.get("people"), ("aliases", "look", "role"))
+            note_pairs(p, reply.get("pairs"), lines[-1][0] if lines else p["first"])
             merge(p["places"], reply.get("places"), ("look",))
             note_events(p, n, lines, reply)
 
@@ -287,12 +371,12 @@ def match(data: dict) -> None:
 
 def bible(data: dict) -> str:
     people = "\n".join(f"- {p['name']}{' (còn gọi: ' + ', '.join(p['aliases']) + ')' if p.get('aliases') else ''}: {p.get('role', '')}. "
-                       f"Xưng hô: {p.get('address') or 'chưa rõ'}. Ngoại hình: {p.get('look', '')}"
+                       + (f"Xưng hô: {p['address']}. " if p.get("address") else "") + f"Ngoại hình: {p.get('look', '')}"
                        + "".join(f"\n  từ chương {s['from']}: {s['look']}" for s in p.get("states", [])) for p in data["people"])
     places = "\n".join(f"- {p['name']}: {p.get('look', '')}" for p in data["places"])
     used = {s.get("original") for s in data["scenes"]}
     art = "\n".join(f"- Tranh {a['id']}: {a['about']}" for a in data["art"] if a["about"] and not a.get("made") and not a.get("text") and a["id"] not in used)
-    return f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nNhân vật:\n{people or '(không có)'}\n\n" \
+    return f"Truyện: {data['title']}\nGhi chú của người dùng: {data['notes'] or 'không có'}\n\nNhân vật:\n{people or '(không có)'}\n\nXưng hô:\n{pairs_of(data) or '(chưa rõ, chọn cho hợp tuổi tác và quan hệ)'}\n\n" \
            f"Nơi chốn:\n{places or '(không có)'}\n\nTranh gốc có sẵn:\n{art or '(không có)'}"
 
 
@@ -546,7 +630,8 @@ def write(key: str) -> None:
                 made = scene(p, raw, str(raw["voice"]), at=lines[a - 1][0])
                 made["cite"] = [*places[a - 1], *places[b - 1]]  # phần, dòng đầu, phần, dòng cuối trong nguyên văn
                 if manga:
-                    made.update(image="", original=0, effect="", panels=comic.pick(p, raw, [line for _, line in lines[a - 1:b]], used))
+                    made.update(image="", original=0, effect="", panels=comic.pick(p, raw, [line for _, line in lines[a - 1:b]], used), kind="comment" if raw.get("kind") == "comment" else "tell")
+                    made["cues"] = comic.cues(raw, made["panels"])
                     used.update(made["panels"])
                 p["scenes"].append(made)
             p["cut"] = n + 1
@@ -606,8 +691,8 @@ def verify(key: str) -> None:
 
 
 def missed(data: dict) -> list[str]:
-    """Bước ngoặt không thể bỏ mà không cảnh nào dựa vào. Chỉ xét review kĩ được kể hết, vì bản nhanh và bản giấu kết cố ý lược bớt."""
-    if data["mode"] != "deep" or data.get("spoil", "all") != "all":
+    """Bước ngoặt không thể bỏ mà không cảnh nào dựa vào. Chỉ xét bản được kể hết, vì bản nhanh và bản giấu kết cố ý lược bớt."""
+    if not (data["mode"] == "deep" and data.get("spoil", "all") == "all" or data["mode"] == "full" and data.get("manga")):
         return []
     spans = [((c[0], c[1]), (c[2], c[3])) for s in data["scenes"] if (c := s.get("cite"))]
     return [e["what"] for e in data.get("events", []) if e["weight"] == 3

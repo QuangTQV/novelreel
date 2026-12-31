@@ -6,10 +6,9 @@ import threading
 from pathlib import Path
 
 import cv2
-import httpx
 import numpy as np
 
-from . import config, stop
+from . import config, detect
 
 log = logging.getLogger("novelreel.depth")
 URL = "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx"
@@ -19,25 +18,7 @@ STATE = {"model": None, "broken": False}
 
 
 def _download() -> Path:
-    path = config.data_dir() / "models" / "depth-anything-v2-small.onnx"
-    if path.exists():
-        return path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial, digest = path.with_suffix(".part"), hashlib.sha256()
-    with httpx.stream("GET", URL, follow_redirects=True, timeout=60) as reply, partial.open("wb") as out:
-        reply.raise_for_status()
-        size, done = int(reply.headers.get("content-length", 0)), 0
-        for chunk in reply.iter_bytes(1 << 20):
-            stop.check()
-            out.write(chunk)
-            digest.update(chunk)
-            done += len(chunk)
-            log.info("Đang tải model chiều sâu (chỉ lần đầu) %s%%", round(100 * done / size) if size else "")
-    if digest.hexdigest() != SHA256:
-        partial.unlink()
-        raise RuntimeError("file model tải về không đúng")
-    partial.replace(path)
-    return path
+    return detect.fetch(config.data_dir() / "models" / "depth-anything-v2-small.onnx", URL, SHA256, "model chiều sâu")
 
 
 def _infer(picture: np.ndarray) -> np.ndarray:

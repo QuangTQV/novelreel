@@ -22,10 +22,10 @@ NovelReel đọc truyện, lập hồ sơ nhân vật, chia cảnh rồi vẽ tr
 
 Đưa vào file CBZ, ZIP, PDF hoặc EPUB (dòng lệnh nhận cả thư mục ảnh), NovelReel dựng video từ **chính các khung truyện**. Không vẽ gì thêm nên không cần nguồn vẽ tranh.
 
-1. Trang được tách thành khung theo đúng chiều đọc: phải sang trái, trái sang phải, hoặc trên xuống với webtoon. Trang không có rãnh thì giữ nguyên và cuộn chậm.
-2. AI xem từng trang, ghi lại ai làm gì, nói gì trong mỗi khung, dịch lời thoại nếu cần, và bỏ qua quảng cáo, trang ghi công.
-3. AI viết lời kể và chọn khung để chiếu. Bạn sửa được cả hai ở từng cảnh.
-4. Khung cao thì cuộn dọc, khung dẹt thì lia ngang, còn lại phóng chậm trên nền mờ, kèm giọng, phụ đề và nhạc.
+1. Trang được tách thành khung theo đúng chiều đọc: phải sang trái, trái sang phải, hoặc trên xuống với webtoon. Một model nhỏ tìm khung và nhân vật trong khung (tải 132 MB một lần, chạy bằng CPU); không có model thì cắt theo khoảng trắng, `PANEL_MODEL=0` là chỉ dùng cách này. Trang đôi được đọc từng trang một, khung webtoon bị cắt ngang giữa hai file được nối lại.
+2. AI xem từng trang, ghi lại ai làm gì, nói gì trong mỗi khung, dịch lời thoại nếu cần, và bỏ qua quảng cáo, trang ghi công. Khung nào AI sót thì được hỏi lại, vẫn không đọc được thì báo số khung cho bạn. Sau đó AI rà lại cả chương một lượt để gộp nhân vật bị ghi hai tên.
+3. AI viết lời kể và chọn khung để chiếu. Bạn sửa được cả hai ở từng cảnh, và đặt được số khung tối đa mỗi chương.
+4. Mỗi khung hiện ra đúng lúc giọng đọc nhắc tới nó. Khung cao thì cuộn dọc, khung dẹt thì lia ngang, còn lại phóng chậm về phía nhân vật chính. Cảnh căng thẳng cắt thẳng, cảnh khác hòa hình, sang chương mới thì hòa chậm.
 
 **Đầy đủ** kể lại lần lượt từng khung, **review kĩ** có thêm nhận xét, **review nhanh** chỉ giữ mạch chính. Mỗi thư mục trong file CBZ, ZIP là một chương. AI đọc truyện phải xem được ảnh. File CBR cần đổi sang CBZ trước.
 
@@ -33,6 +33,8 @@ NovelReel đọc truyện, lập hồ sơ nhân vật, chia cảnh rồi vẽ tr
 python -m novelreel make manga.cbz --mode deep
 python -m novelreel make webtoon.pdf --manga --direction down --vertical
 ```
+
+Xưng hô được ghi theo từng cặp nhân vật và đổi được từ một chương nhất định. Sửa ở mục **Nhân vật**, mỗi dòng một chiều: `12: Nam -> Lan: anh / em`. Tiểu thuyết cũng dùng được.
 
 NovelReel không tải truyện từ trang web. Chiếu nhiều khung truyện dễ bị khiếu nại bản quyền kể cả khi là review, nên hãy dùng truyện bạn có quyền dùng.
 
@@ -86,7 +88,7 @@ Cần hai thứ, đều chỉnh trong trang **Cài đặt**.
 | `agnes` | agnes-image-2.5-flash | Được quảng cáo là miễn phí, hãy tự xem điều khoản và hạn mức |
 | `fal` | FLUX.2 klein 9B | 0,011 USD mỗi megapixel, tính cả tranh mẫu: khoảng 0,03-0,05 USD một tranh. Đổi `FAL_MODEL` sang `blackforestlabs/flux-3/klein` thì khoảng 0,011 USD |
 | `gemini` | gemini-nano-banana-3 | Xem bảng giá của Google |
-| `cloudflare` | FLUX.2 klein 4B trên Workers AI | Miễn phí khoảng 65 tranh mỗi ngày (10.000 neuron). Xem bên dưới |
+| `cloudflare` | FLUX.2 klein 4B trên Workers AI | Miễn phí khoảng 45-65 tranh mỗi ngày (10.000 neuron). Xem bên dưới |
 | `kaggle` | FLUX.2 klein 4B trên GPU của Kaggle | Miễn phí, chỉ cho dùng cá nhân, phi thương mại. Xem bên dưới |
 | `local` | Máy chủ của bạn, có API ảnh kiểu OpenAI | Miễn phí, cần máy đủ mạnh |
 | `openai` | gpt-image-2 | Xem bảng giá của OpenAI. Dịch vụ có API ảnh kiểu OpenAI cũng dùng được, chỉ cần đổi `OPENAI_IMAGE_URL` |
@@ -99,7 +101,7 @@ Mỗi video chỉ dùng một nguồn, vì mỗi nguồn vẽ một kiểu.
 2. Tạo token Workers AI và chép **Account ID**, dán cả hai vào **Cài đặt**.
 3. Chọn nguồn `cloudflare` rồi vẽ như bình thường.
 
-Con số 65 tranh tính từ [bảng giá](https://developers.cloudflare.com/workers-ai/platform/pricing/) với tranh 1536x864 và ba tranh mẫu. Tranh mẫu nhân vật và tranh vẽ lại cũng tính vào đó. Bộ lọc của Cloudflare đôi khi chặn nhầm cảnh bình thường; NovelReel sẽ diễn đạt lại rồi thử thêm một lần. Hết hạn mức thì hôm sau bấm vẽ để làm tiếp. Cloudflare chỉ nhận tranh mẫu nhỏ hơn 512x512, nên chi tiết nhỏ của nhân vật có thể kém hơn.
+Mức cao nhất tính từ [bảng giá](https://developers.cloudflare.com/workers-ai/platform/pricing/) với tranh 1536x864 và ba tranh mẫu. Tranh mẫu nhân vật và tranh vẽ lại cũng tính vào đó. Bộ lọc của Cloudflare đôi khi chặn nhầm cảnh bình thường; NovelReel sẽ diễn đạt lại rồi thử thêm một lần. Hết hạn mức thì hôm sau bấm vẽ để làm tiếp. Cloudflare chỉ nhận tranh mẫu nhỏ hơn 512x512, nên chi tiết nhỏ của nhân vật có thể kém hơn.
 
 ### Vẽ bằng Google Colab, tự bấm chạy
 
@@ -125,8 +127,18 @@ NovelReel gửi cả lô tranh lên một notebook **riêng tư**, chờ vẽ xo
 | --- | --- | --- |
 | `edge` (mặc định) | 2 | Miễn phí, nhưng không phải API chính thức |
 | `google` | 30 giọng Chirp 3 HD | Cần khóa Google Cloud. Miễn phí 1 triệu ký tự mỗi tháng, sau đó 30 USD một triệu |
-| `vieneu` | 25 giọng ba miền | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) chạy trên máy bạn: mở `apps/openai_speech.py` của họ trước |
+| `vieneu` | 25 giọng ba miền | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) chạy trên máy bạn, xem bên dưới |
 | `openai`, `elevenlabs` | Đa ngôn ngữ | Trả phí |
+
+**VieNeu** chạy trong môi trường riêng (lệnh cho Git Bash; Linux, macOS thì dùng `vieneu/bin/python`). Sau đó chọn nguồn giọng `vieneu`:
+
+```bash
+python -m venv vieneu && vieneu/Scripts/python -m pip install vieneu==3.9.2 fastapi uvicorn python-multipart
+curl -o openai_speech.py https://raw.githubusercontent.com/pnnbao97/VieNeu-TTS/63aead5/apps/openai_speech.py
+VIENEU_BACKEND=onnx VIENEU_PRECISION=int8 vieneu/Scripts/python openai_speech.py
+```
+
+Nếu vừa mở đã tắt trên Windows, có thể Visual C++ runtime của máy quá cũ so với onnxruntime mới: hãy cập nhật nó, hoặc chạy `vieneu/Scripts/python -m pip install onnxruntime==1.20.1`.
 
 Tên riêng đọc sai thì ghi `Kirito = Ki ri tô` vào ô **Cách đọc tên riêng**: giọng đọc theo cách ghi, phụ đề vẫn hiện tên gốc.
 
@@ -149,7 +161,7 @@ python -m novelreel resume <mã dự án>                                       
 - Đặt tên file tranh theo tên nhân vật, ví dụ `Lan Anh.jpg`. Không đặt thì AI tự xem tranh và nhận người.
 - Xem lại hồ sơ nhân vật trước khi vẽ. Tranh mẫu và phần tả ngoại hình quyết định nhiều nhất.
 - Trước khi vẽ cảnh, mỗi nhân vật chính có một tranh mẫu toàn thân dựa trên tranh gốc. Bấm **3a** trong trang dự án để chỉ vẽ tranh mẫu, rồi duyệt hoặc vẽ lại. Bỏ bước này bằng `CHARACTER_SHEETS=0`.
-- Vẽ xong, AI soi từng tranh xem có thừa người, lẫn nhân vật hay dính chữ không và tự vẽ lại một lần. Tranh vẫn chưa ổn được đánh dấu cho bạn xem. Với Kaggle thì chỉ đánh dấu. Tắt bằng `PICTURE_CHECK=0`.
+- Vẽ xong, AI soi từng tranh xem có thừa người, lẫn nhân vật hay dính chữ không, so với ảnh mẫu của từng nhân vật, và tự vẽ lại tối đa hai lần. Tranh vẫn chưa ổn được đánh dấu cho bạn xem. Với Kaggle thì chỉ đánh dấu. Tắt bằng `PICTURE_CHECK=0`.
 - Trước khi dựng, AI chỉ ra khuôn mặt nằm ở đâu để cận cảnh không cắt mất đầu nhân vật, và chọn tranh làm ảnh bìa.
 - Nhân vật đổi trang phục, bị thương hay lớn lên thì hồ sơ ghi theo chương, ví dụ `12: school uniform`. AI tự ghi khi đọc, bạn sửa được.
 - Tranh gốc có nhiều người được cắt riêng từng người làm mẫu, để model không vẽ lẫn mặt.
@@ -177,9 +189,12 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | AI soi tranh | Chạy trên 22 tranh đó: đánh dấu 11 tranh, vẽ lại một lần còn 5. Bốn cảnh trong số này phải viết lại mô tả đơn giản hơn bằng tay |
 | Notebook Colab | Mới qua test tự động |
 | Nhạc và âm thanh tự tạo | Đã đo âm lượng, chưa đánh giá bằng tai |
-| Giọng Google và VieNeu | Mới thử với máy chủ giả |
+| Giọng VieNeu | Chạy thật trên i5-1135G7 không có GPU: khoảng 0,6 giây cho mỗi giây tiếng. Chưa đánh giá bằng tai |
+| Giọng Google | Mới thử với máy chủ giả |
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
-| Truyện tranh | Chạy thật bằng Claude với hai tập webcomic mở Pepper&Carrot (16 trang, 64 khung, đọc trái sang phải): nhận đúng khung, người nói và trang ghi công; video review kĩ gần 4 phút làm hết 11 phút, quá nửa là chờ giọng miễn phí và dựng hình. Manga đọc phải sang trái, webtoon, trang đen trắng và PDF truyện tranh: mới qua test tự động hoặc chưa thử với truyện thật |
+| Truyện tranh | Chạy thật bằng Claude với hai tập webcomic mở Pepper&Carrot (16 trang, 64 khung, đọc trái sang phải): nhận đúng khung, người nói và trang ghi công; video review kĩ gần 4 phút làm hết 11 phút, quá nửa là chờ giọng miễn phí và dựng hình. Sau đó với 26 trang đen trắng, đọc phải sang trái của *Give My Regards to Black Jack* (SHUHO SATO): đọc đủ 131 khung, video review gần 4 phút làm hết chưa tới 10 phút |
+| Tách khung | 40 trang của bộ đó: đúng khung và đúng thứ tự cả 40 trang, kiểm tra bằng mắt; bản cũ chỉ đúng 10. Rãnh nghiêng, khung nhỏ lồng trong khung lớn và cột so le vẫn có thể sai |
+| Webtoon, trang đôi, PDF truyện tranh | Test tự động, và một dải dài ghép từ khung manga. Chưa thử với webtoon thật |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
 | Giao diện web | Đã bấm thử trong Edge |
 | Agnes, fal, Gemini, OpenAI, máy chủ vẽ riêng | **Mới thử với máy chủ giả.** Yêu cầu viết theo tài liệu của từng dịch vụ |
@@ -205,7 +220,7 @@ uv run python -m pytest
 | --- | --- |
 | [book.py](novelreel/book.py) | Đọc file truyện, chương và tranh có sẵn |
 | [story.py](novelreel/story.py) | Hồ sơ nhân vật, kịch bản, chia cảnh |
-| [comic.py](novelreel/comic.py) | Trang truyện tranh, tách khung, đọc khung |
+| [comic.py](novelreel/comic.py), [detect.py](novelreel/detect.py) | Trang truyện tranh, tách khung, đọc khung |
 | [images.py](novelreel/images.py) | Tranh mẫu, lời nhắc và nguồn vẽ tranh |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Giọng, phụ đề, video |
 | [sound.py](novelreel/sound.py) | Nhạc và âm thanh nền tự tạo |
@@ -215,6 +230,6 @@ uv run python -m pytest
 
 ## Giấy phép
 
-[MIT](LICENSE). Thư viện, model AI và dịch vụ giọng đọc có điều khoản riêng. Cách gửi tranh mẫu tới Agnes tham khảo [agnes-video-generator](https://github.com/lcy362/agnes-video-generator) (MIT).
+[MIT](LICENSE). Các model tìm khung truyện được ghi nguồn trong [NOTICE](NOTICE). Thư viện, model AI và dịch vụ giọng đọc có điều khoản riêng. Cách gửi tranh mẫu tới Agnes tham khảo [agnes-video-generator](https://github.com/lcy362/agnes-video-generator) (MIT).
 
 Tranh trong ảnh chụp là của [David Revoy](https://www.davidrevoy.com), từ [Pepper&Carrot](https://www.peppercarrot.com), giấy phép [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Truyện trong ảnh được viết để thử, không thuộc bộ truyện chính thức.
