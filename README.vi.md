@@ -130,15 +130,7 @@ NovelReel gửi cả lô tranh lên một notebook **riêng tư**, chờ vẽ xo
 | `vieneu` | 25 giọng ba miền | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) chạy trên máy bạn, xem bên dưới |
 | `openai`, `elevenlabs` | Đa ngôn ngữ | Trả phí |
 
-**VieNeu** chạy trong môi trường riêng (lệnh cho Git Bash; Linux, macOS thì dùng `vieneu/bin/python`). Sau đó chọn nguồn giọng `vieneu`:
-
-```bash
-python -m venv vieneu && vieneu/Scripts/python -m pip install vieneu==3.9.2 fastapi uvicorn python-multipart
-curl -o openai_speech.py https://raw.githubusercontent.com/pnnbao97/VieNeu-TTS/63aead5/apps/openai_speech.py
-VIENEU_BACKEND=onnx VIENEU_PRECISION=int8 vieneu/Scripts/python openai_speech.py
-```
-
-Nếu vừa mở đã tắt trên Windows, có thể Visual C++ runtime của máy quá cũ so với onnxruntime mới: hãy cập nhật nó, hoặc chạy `vieneu/Scripts/python -m pip install onnxruntime==1.20.1`.
+**VieNeu:** bấm **Cài giọng VieNeu** trong Cài đặt, rồi chọn nguồn giọng `vieneu`. NovelReel cài nó vào môi trường riêng ở `data/vieneu`, tự mở khi cần đọc và tự tắt trước khi dựng hình để trả lại bộ nhớ. Lần mở đầu tiên phải tải thêm model giọng. Muốn dùng máy chủ VieNeu ở máy khác thì đặt `VIENEU_URL`.
 
 Tên riêng đọc sai thì ghi `Kirito = Ki ri tô` vào ô **Cách đọc tên riêng**: giọng đọc theo cách ghi, phụ đề vẫn hiện tên gốc.
 
@@ -179,11 +171,20 @@ python -m novelreel resume <mã dự án>                                       
 **Nhiều video cho một bộ truyện**
 - Viết xong kịch bản một video, bấm **Làm video tiếp theo** để làm các chương kế. Video mới có sẵn nhân vật, xưng hô, nơi chốn, tranh mẫu, nét vẽ và giọng của video trước, kèm bản ghi ngắn chuyện đã xảy ra mà bạn xem và sửa được.
 - Tập sau nằm ở file khác thì chọn video trước ở ô **Tiếp theo của** khi tạo dự án.
-- Hãy sửa tên và xưng hô cho đúng trước khi làm video tiếp theo: sửa sau đó thì video đã tạo không đổi theo.
+- Sửa tên, ngoại hình, xưng hô, nơi chốn, nét vẽ hay cách đọc ở một video thì mọi video cùng bộ đổi theo. Chỗ nào bạn đã sửa riêng cho một video thì được giữ. Kịch bản đã viết chỉ đổi tên nhân vật, và video đã dựng thì phải dựng lại.
 
 ```bash
 python -m novelreel next MÃ_DỰ_ÁN --to 20
 python -m novelreel make tap2.epub --after MÃ_DỰ_ÁN
+```
+
+**Khi nguồn vẽ từ chối một cảnh**, NovelReel tả lại nhẹ hơn rồi thử thêm một lần, vẫn không được thì tạm dùng tranh gốc hợp nhất và ghi rõ ở cảnh đó.
+
+**Cắt video ngắn từ video dài**
+- Có kịch bản rồi thì bấm **Cắt video ngắn**. AI chọn một đến ba đoạn cuốn nhất, viết câu mở đầu cho biết ai đang gặp chuyện gì, rồi dựng mỗi đoạn thành video dọc dưới một phút.
+
+```bash
+python -m novelreel shorts MÃ_DỰ_ÁN
 ```
 
 Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description.txt` có mốc từng chương.
@@ -204,8 +205,9 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
 | Truyện tranh | Chạy thật bằng Claude với hai tập webcomic mở Pepper&Carrot (16 trang, 64 khung, đọc trái sang phải): nhận đúng khung, người nói và trang ghi công; video review kĩ gần 4 phút làm hết 11 phút, quá nửa là chờ giọng miễn phí và dựng hình. Sau đó với 26 trang đen trắng, đọc phải sang trái của *Give My Regards to Black Jack* (SHUHO SATO): đọc đủ 131 khung, video review gần 4 phút làm hết chưa tới 10 phút |
 | Tách khung | 40 trang của bộ đó: đúng khung và đúng thứ tự cả 40 trang, kiểm tra bằng mắt; bản cũ chỉ đúng 10. Rãnh nghiêng, khung nhỏ lồng trong khung lớn và cột so le vẫn có thể sai |
-| Kể tiếp ở video thứ hai | Viết kịch bản thật bằng Claude cho 14 trang tiếp theo của bộ đó: giữ đúng tên, xưng hô và chuyện cũ. Không có video đầu thì nhân vật chính không có tên và xưng hô khác đi. Tiểu thuyết, và loạt từ ba video: mới qua test tự động |
-| Webtoon, trang đôi, PDF truyện tranh | Test tự động, và một dải dài ghép từ khung manga. Chưa thử với webtoon thật |
+| Kể tiếp ở video thứ hai | Viết kịch bản thật bằng Claude cho 14 trang tiếp theo của bộ đó: giữ đúng tên, xưng hô và chuyện cũ. Không có video đầu thì nhân vật chính không có tên và xưng hô khác đi. Sau đó làm ba video nối tiếp từ chương 1 đến 9 của *The Wonderful Wizard of Oz*, mỗi video khoảng một phút: giữ được nhân vật, xưng hô và chuyện cũ. Việc sửa một video thì cả bộ đổi theo: mới qua test tự động |
+| Video dọc, video ngắn | Video *Oz* thứ hai làm khổ dọc, và đã cắt ba video ngắn dài 31-34 giây từ hai video kia. Đã xem bố cục từng khung hình; chưa biết có giữ được người xem không |
+| Webtoon, trang đôi, PDF truyện tranh | Một dải dài ghép từ khung manga đã chạy trọn thành video dọc 68 giây: 36 khung, không sót và không bị cắt ngang. Chưa tìm được webtoon có giấy phép mở để thử. Trang đôi và PDF: mới qua test tự động |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
 | Giao diện web | Đã bấm thử trong Edge |
 | Agnes, fal, Gemini, OpenAI, máy chủ vẽ riêng | **Mới thử với máy chủ giả.** Yêu cầu viết theo tài liệu của từng dịch vụ |

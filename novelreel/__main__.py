@@ -3,7 +3,7 @@ import logging
 import sys
 from pathlib import Path
 
-from . import config, images, llm, project, render, story
+from . import config, images, llm, project, render, shorts, story
 
 
 def main() -> int:
@@ -41,6 +41,7 @@ def main() -> int:
     again = commands.add_parser("resume", help="làm tiếp một dự án dở")
     again.add_argument("key")
     again.add_argument("--no-draw", action="store_true")
+    commands.add_parser("shorts", help="cắt video dọc dưới một phút từ một dự án đã có kịch bản").add_argument("key")
     commands.add_parser("check", help="thử các nguồn AI đọc chữ")
     args = parser.parse_args()
 
@@ -59,6 +60,10 @@ def main() -> int:
         print(f"Vẽ tranh: {images.source() or 'chưa có khóa nào'}")
         return 0
     try:
+        if args.command == "shorts":
+            shorts.make(args.key)
+            print(*shorts.files(args.key), sep="\n")
+            return 0
         if args.command == "make":
             key = project.create(args.book, args.title, args.mode, "tall" if args.vertical else "wide", args.language, args.translate, args.minutes, args.first,
                                  args.last, args.notes, args.voice, manga=args.manga, direction=args.direction, after=args.after)

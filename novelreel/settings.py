@@ -39,10 +39,10 @@ GROUPS = [
         ("LOCAL_MODEL", "AI trên máy: model", TEXT, "", ""),
     ]),
     ("Giọng đọc và video", [
-        ("VOICE_ENGINE", "Nguồn giọng", ("", "edge", "google", "vieneu", "openai", "elevenlabs"), "edge", "edge: miễn phí, chỉ 2 giọng Việt, không phải API chính thức. google: Chirp 3 HD, 30 giọng. vieneu: máy chủ VieNeu-TTS chạy trên máy bạn"),
+        ("VOICE_ENGINE", "Nguồn giọng", ("", "edge", "google", "vieneu", "openai", "elevenlabs"), "edge", "edge: miễn phí, chỉ 2 giọng Việt, không phải API chính thức. google: Chirp 3 HD, 30 giọng. vieneu: 25 giọng, chạy trên máy bạn, bấm Cài giọng VieNeu ở cuối trang trước"),
         ("VOICE_SPEED", "Tốc độ đọc (%)", TEXT, "+0", "Ví dụ +10 hoặc -10. Cho edge, google và vieneu"),
         ("GOOGLE_TTS_KEY", "Google Cloud Text-to-Speech: khóa", KEY, "", "Khóa riêng của Google Cloud, khác khóa Gemini. Miễn phí 1 triệu ký tự mỗi tháng, sau đó 30 USD một triệu"),
-        ("VIENEU_URL", "VieNeu-TTS: địa chỉ", TEXT, "http://127.0.0.1:8000/v1", ""),
+        ("VIENEU_URL", "VieNeu-TTS: địa chỉ", TEXT, "http://127.0.0.1:8000/v1", "NovelReel tự mở và tự tắt nếu đã cài trên máy này"),
         ("OPENAI_TTS_URL", "Địa chỉ giọng kiểu OpenAI", TEXT, "https://api.openai.com/v1", ""),
         ("OPENAI_TTS_MODEL", "Model giọng OpenAI", TEXT, "gpt-4o-mini-tts", ""),
         ("ELEVENLABS_API_KEY", "ElevenLabs: khóa", KEY, "", ""),

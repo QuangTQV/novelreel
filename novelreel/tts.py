@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 
 from . import book, config, stop
+from . import vieneu as server
 
 log = logging.getLogger("novelreel.tts")
 DEFAULTS = {"vi": "vi-VN-NamMinhNeural", "en": "en-US-AndrewNeural", "ja": "ja-JP-KeitaNeural", "zh": "zh-CN-YunxiNeural", "ko": "ko-KR-InJoonNeural",
@@ -34,9 +35,7 @@ def voices(language: str) -> list[dict]:
         found = _google("GET", "voices", params={"languageCode": DEFAULTS[short][:5]}).get("voices", [])
         return sorted(({"name": v["name"], "gender": v.get("ssmlGender", "").title()} for v in found), key=lambda v: ("Chirp3-HD" not in v["name"], v["name"]))
     if engine == "vieneu":
-        found = httpx.get(f"{_vieneu_url()}/voices", timeout=10).raise_for_status().json().get("data", [])
-        names = [v if isinstance(v, str) else v.get("id") or v.get("name") or v.get("voice") for v in found]
-        return [{"name": n, "gender": ""} for n in names if n]
+        return _vieneu_voices()
     return []
 
 
@@ -163,6 +162,20 @@ def _vieneu_url() -> str:
     return config.reachable(config.get("VIENEU_URL", "http://127.0.0.1:8000/v1")).rstrip("/")
 
 
+def _vieneu_voices() -> list[dict]:
+    """Danh sách giọng được lưu lại để xem trang dự án không phải mở máy chủ."""
+    kept = config.data_dir() / "vieneu-voices.json"
+    if kept.exists() and server.ready():
+        return json.loads(kept.read_text(encoding="utf-8"))
+    server.ensure(_vieneu_url())
+    found = httpx.get(f"{_vieneu_url()}/voices", timeout=10).raise_for_status().json().get("data", [])
+    found = [{"id": v} if isinstance(v, str) else v for v in found]
+    out = [{"name": v.get("id") or v.get("name"), "gender": str(v.get("gender") or "").title(), "about": str(v.get("description") or "")} for v in found if v.get("id") or v.get("name")]
+    if out:
+        kept.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    return out
+
+
 def vieneu(text: str, path: Path, voice: str, language: str) -> list:
     body = {"model": config.get("VIENEU_MODEL", "vieneu-v3-turbo"), "response_format": "wav"}
     if voice and not voice.endswith("Neural") and "Chirp" not in voice:
@@ -172,10 +185,11 @@ def vieneu(text: str, path: Path, voice: str, language: str) -> list:
         with ONE_AT_A_TIME:  # trên CPU máy chủ chỉ đọc được một câu mỗi lúc
             return httpx.post(f"{_vieneu_url()}/audio/speech", timeout=600, json={**body, "input": piece}).raise_for_status().content
 
+    server.ensure(_vieneu_url())
     try:
         return in_pieces(fetch, text, path, 1 + _rate() / 100)  # máy chủ không có tham số tốc độ
     except httpx.ConnectError:
-        raise RuntimeError(f"Không nối được máy chủ VieNeu-TTS ở {_vieneu_url()}. Hãy mở nó trước, xem README") from None
+        raise RuntimeError(f"Không nối được máy chủ VieNeu-TTS ở {_vieneu_url()}. Hãy bấm Cài giọng VieNeu trong Cài đặt") from None
 
 
 ENGINES = {"edge": edge, "google": google, "vieneu": vieneu, "openai": openai, "elevenlabs": elevenlabs}

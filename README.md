@@ -136,15 +136,7 @@ NovelReel sends the whole batch to a **private** notebook, waits, downloads the 
 | `vieneu` | 25, from three regions | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) on your computer, see below |
 | `openai`, `elevenlabs` | Multilingual | Paid |
 
-**VieNeu** runs in its own environment (Git Bash shown; use `vieneu/bin/python` on Linux and macOS). Then set the voice source to `vieneu`:
-
-```bash
-python -m venv vieneu && vieneu/Scripts/python -m pip install vieneu==3.9.2 fastapi uvicorn python-multipart
-curl -o openai_speech.py https://raw.githubusercontent.com/pnnbao97/VieNeu-TTS/63aead5/apps/openai_speech.py
-VIENEU_BACKEND=onnx VIENEU_PRECISION=int8 vieneu/Scripts/python openai_speech.py
-```
-
-If it crashes while starting on Windows, the installed Visual C++ runtime is probably too old for the newest onnxruntime: update it, or run `vieneu/Scripts/python -m pip install onnxruntime==1.20.1`.
+**VieNeu:** press **Cài giọng VieNeu** (install the VieNeu voices) in Settings, then set the voice source to `vieneu`. NovelReel installs it in its own environment under `data/vieneu`, starts it when a voice is needed and closes it before rendering to free memory. The first start also downloads the voice model. To use a VieNeu server on another machine, set `VIENEU_URL`.
 
 If a name is mispronounced, write `Kirito = Ki ri tô` under **Cách đọc tên riêng** (how to say names). The voice follows it and the subtitles keep the original name.
 
@@ -167,7 +159,7 @@ python -m novelreel resume <project>                                            
 - Name art files after the characters, for example `Alice.jpg`. Otherwise the AI looks at the pictures and matches them itself.
 - Check the character sheet before drawing. The reference picture and the description matter most.
 - Before the scenes, each main character gets a full-body sheet based on the original art. Press **3a** on the project page to draw only the sheets, then approve or redraw them. `CHARACTER_SHEETS=0` skips this step.
-- After drawing, the AI inspects every picture for extra people, mixed-up characters or stray text compares them with each character's reference, and redraws the bad ones up to twice. What still looks wrong is flagged for you. On Kaggle it only flags. `PICTURE_CHECK=0` turns this off.
+- After drawing, the AI inspects every picture for extra people, mixed-up characters or stray text, compares them with each character's reference, and redraws the bad ones up to twice. What still looks wrong is flagged for you. On Kaggle it only flags. `PICTURE_CHECK=0` turns this off.
 - Before rendering, the AI also marks where the faces are, so close views keep heads in frame, and picks the picture for the thumbnail.
 - When a character changes clothes, gets hurt or grows up, the sheet records it by chapter, for example `12: school uniform`. The AI fills this in while reading and you can edit it.
 - Group art is cut into one reference per person, so the model does not mix up faces.
@@ -185,11 +177,20 @@ python -m novelreel resume <project>                                            
 **Several videos about one story**
 - When a video's script is done, press **Làm video tiếp theo** (make the next video) to continue with the following chapters. It starts from the previous video's characters, forms of address, places, character art, drawing style and voice, plus a short record of the story so far, which you can read and edit.
 - If the next volume is a separate file, choose the earlier video under **Tiếp theo của** (continues) when you create the project.
-- Correct names and forms of address in one video before starting the next: later edits are not copied over.
+- Corrections to names, looks, forms of address, places, drawing style and pronunciations reach every video of the series. Whatever you changed separately in one video stays. Scripts already written only get the new names, so a video that is already rendered must be rendered again.
 
 ```bash
 python -m novelreel next PROJECT_KEY --to 20
 python -m novelreel make volume2.epub --after PROJECT_KEY
+```
+
+**When the image service refuses a scene**, NovelReel describes it more gently and tries once more, then borrows a suitable piece of original art and says so on that scene.
+
+**Short clips from a long video**
+- Press **Cắt video ngắn** (cut short videos) once the script is done. The AI picks one to three gripping stretches, writes an opening line that says who is in trouble, and renders each as a vertical video under a minute.
+
+```bash
+python -m novelreel shorts PROJECT_KEY
 ```
 
 Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description.txt` with chapter timestamps.
@@ -210,8 +211,9 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Google voices | Tested with a fake server only |
 | Manga | Run with Claude on two episodes of the open webcomic Pepper&Carrot (16 pages, 64 panels, left to right): panels, speakers and credit pages were read correctly, and an in-depth review of just under 4 minutes took 11 minutes, more than half of it waiting for the free voice and rendering. Then on 26 black-and-white, right-to-left pages of *Give My Regards to Black Jack* by SHUHO SATO: 131 panels read with none missed, and a review of just under 4 minutes took under 10 minutes |
 | Finding panels | On 40 pages of that manga, the panels and their order were right on all 40, checked by eye; the earlier version managed 10. Slanted gutters, small inset panels and staggered columns can still go wrong |
-| Continuing a story in a second video | Script written with Claude for the next 14 pages of that manga: names, forms of address and earlier events carried over. Without the first video, the hero had no name and addressed people differently. Novels, and three or more videos in a row: automated tests only |
-| Webtoons, two-page spreads, PDF comics | Automated tests, and one long strip put together from manga panels. Not yet run on a real webtoon |
+| Continuing a story in a second video | Script written with Claude for the next 14 pages of that manga: names, forms of address and earlier events carried over. Without the first video, the hero had no name and addressed people differently. Then three videos in a row from *The Wonderful Wizard of Oz*, chapters 1 to 9, about a minute each: characters, forms of address and earlier events carried over. Corrections reaching every video: automated tests only |
+| Vertical video, short clips | The second Oz video was vertical, and three short clips of 31 to 34 seconds were cut from the other two. Layout checked frame by frame. Whether they hold viewers is unknown |
+| Webtoons, two-page spreads, PDF comics | One long strip put together from manga panels ran all the way to a 68-second vertical video: 36 panels, none missed or cut through. No openly licensed webtoon was found to test with. Spreads and PDF comics: automated tests only |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
 | Web interface | Clicked through in Edge |
 | Agnes, fal, Gemini, OpenAI, local image servers | **Only tested against a fake server.** Requests follow each service's documentation |

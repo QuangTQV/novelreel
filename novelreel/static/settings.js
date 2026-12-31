@@ -23,6 +23,7 @@ $("check").onclick = e => during(e.target, async () => {
   await save(); $("result").replaceChildren(el("p", {}, "Đang thử, có thể mất một phút"));
   $("result").replaceChildren(el("ul", {}, (await post("/check-ai")).result.map(([n, r]) => el("li", {}, `${n}: ${r}`))));
 });
+if ($("vieneu")) $("vieneu").onclick = e => during(e.target, async () => { await post("/install-vieneu"); was = true; $("bar").hidden = false; });
 $("test-image").onclick = e => during(e.target, async () => {
   await save(); $("result").replaceChildren(el("p", {}, "Đang vẽ thử"));
   try { const r = await post("/test-image"); if (r.note) return $("result").replaceChildren(el("p", {}, r.note)); $("result").replaceChildren(el("p", {}, "Vẽ được bằng " + r.source), el("img", {src: r.picture, alt: "Tranh vẽ thử", width: 640, style: "max-width:100%"})); }

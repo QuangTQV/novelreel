@@ -29,13 +29,13 @@ function overview() {
     P.mode !== "full" && el("label", {className: "wide"}, "Nhận xét của bạn, AI sẽ đưa vào video", Object.assign(el("textarea", {rows: 2, value: P.opinion || ""}), {name: "opinion"})),
     (P.first > 1 || P.after) && el("label", {className: "wide"}, "Chuyện trước đó" + (P.after && !P.before ? " (AI sẽ tự ghi khi đọc truyện)" : ""), Object.assign(el("textarea", {rows: 4, value: P.before || ""}), {name: "before"})),
     el("label", {className: "wide"}, "Ghi chú cho AI", Object.assign(el("textarea", {rows: 2, value: P.notes}), {name: "notes"})),
-    el("datalist", {id: "voices"}, (voices?.voices || []).map(v => el("option", {value: v.name}, v.gender === "Male" ? "nam" : "nữ"))),
+    el("datalist", {id: "voices"}, (voices?.voices || []).map(v => el("option", {value: v.name}, v.about || {Male: "nam", Female: "nữ"}[v.gender] || ""))),
     el("button", {onclick: ev => during(ev.target, async () => {
       const values = Object.fromEntries([...form.querySelectorAll("[name]")].map(i => [i.name, i.value]));
       values.first = +values.first; values.last = +values.last; if ("minutes" in values) values.minutes = +values.minutes;
       const lost = P.scenes.length && (values.mode !== P.mode || values.first !== P.first || values.last !== P.last || (P.manga && values.direction !== P.direction));
       if (lost && !confirm(P.manga ? "Đổi chế độ, chương hoặc chiều đọc sẽ bỏ kịch bản. Tiếp tục?" : "Đổi chế độ hoặc chương sẽ bỏ kịch bản và tranh đã vẽ. Tiếp tục?")) return;
-      await post("/save/" + P.key, values); voices = null; await loadVoices(); await refresh(); toast("Đã lưu");
+      const {also} = await post("/save/" + P.key, values); voices = null; await loadVoices(); await refresh(); toast(saved(also));
     })}, "Lưu"));
   const money = e.usd === null ? "" : e.usd ? `, khoảng ${e.usd} USD` : ", miễn phí";
   const done = P.scenes.length;
@@ -59,6 +59,17 @@ function overview() {
       })}, "Tải notebook"), P.colab && el("label", {}, "Kết quả ", el("input", {type: "file", accept: ".zip", onchange: ev => during(null, async () => {
         const {note} = await post("/colab-result/" + P.key, null, ev.target.files[0]); await refresh(); toast(note); })})))),
     el("details", {open: !P.read}, el("summary", {}, "Tùy chọn"), form)];
+}
+
+const saved = also => also ? `Đã lưu, sửa theo ở ${also} video cùng bộ` : "Đã lưu";
+
+function shorts() {
+  if (!P.scripted) return [];
+  const made = (P.shorts || []).filter(s => P.files[s.file]);
+  return [el("h2", {}, "Video ngắn"), el("p", {className: "note"}, "AI chọn 1-3 đoạn cuốn nhất, thêm câu mở đầu rồi dựng bản dọc dưới một phút cho Shorts, TikTok, Reels."),
+    made.length > 0 && el("div", {className: "shorts"}, made.map(s => el("figure", {}, el("video", {src: `/result/${P.key}/${s.file}?${P.files[s.file]}`, controls: true, preload: "metadata"}),
+      el("figcaption", {}, s.title, " ", el("a", {href: `/result/${P.key}/${s.file}`, download: s.file}, "Tải"))))),
+    el("p", {className: "row"}, el("button", {onclick: run("shorts")}, made.length ? "Chọn đoạn và cắt lại" : "Cắt video ngắn"))];
 }
 
 function result() {
@@ -93,7 +104,7 @@ function people() {
   return [el("h2", {}, `Nhân vật (${P.people.length})`), !P.people.length ? el("p", {className: "soft"}, "AI sẽ lập hồ sơ khi đọc truyện.") :
     el("p", {className: "note"}, P.manga ? "AI nhận nhân vật từ hình và lời thoại. Một người bị ghi hai tên thì đặt cho giống nhau để gộp. Sửa xong thì viết lại kịch bản." : "Tranh mẫu và ngoại hình quyết định nhân vật có giống nhau giữa các cảnh không. Hãy xem kĩ trước khi vẽ."), box,
     P.people.length > 1 && el("label", {className: "wide"}, "Xưng hô từng cặp, mỗi dòng một chiều: Nam -> Lan: anh / em. Thêm số chương ở đầu nếu đổi từ chương đó, ví dụ 12: Nam -> Lan: tớ / cậu", pairs),
-    P.people.length > 0 && el("button", {onclick: e => during(e.target, async () => { await post("/save/" + P.key, {people: cards.map(c => c[0]).filter(m => !m.gone), pairs: pairs.value}); await refresh(); toast("Đã lưu"); })}, "Lưu nhân vật")];
+    P.people.length > 0 && el("button", {onclick: e => during(e.target, async () => { const also = (await post("/save/" + P.key, {people: cards.map(c => c[0]).filter(m => !m.gone), pairs: pairs.value})).also; await refresh(); toast(saved(also)); })}, "Lưu nhân vật")];
 }
 
 function gallery() {
@@ -166,11 +177,11 @@ function draw() {
   const more = from => { P.scenes.slice(from, from + step).forEach((s, i) => list.append(sceneCard(s, from + i)));
     if (from + step < P.scenes.length) { const b = el("button", {onclick: () => { b.remove(); more(from + step); }}, `Hiện thêm (còn ${P.scenes.length - from - step} cảnh)`); list.append(b); } };
   more(0);
-  root.replaceChildren(...[...overview(), ...result(), ...people(), ...gallery(), el("h2", {}, `Các cảnh (${P.scenes.length})${P.scenes.some(s => s.doubt) ? `, ${P.scenes.filter(s => s.doubt).length} cảnh cần xem lại` : ""}`), list,
+  root.replaceChildren(...[...overview(), ...result(), ...shorts(), ...people(), ...gallery(), el("h2", {}, `Các cảnh (${P.scenes.length})${P.scenes.some(s => s.doubt) ? `, ${P.scenes.filter(s => s.doubt).length} cảnh cần xem lại` : ""}`), list,
     el("p", {}, el("button", {className: "bad", onclick: e => confirm("Xóa hẳn dự án này, gồm tranh và video?") && during(e.target, async () => { await post("/delete/" + P.key); location = "/"; })}, "Xóa dự án"))].filter(Boolean));
 }
 async function loadVoices() { try { voices = await post("/voices", {language: P.language}); } catch { voices = {voices: []}; } }
 onEnd = refresh;
 let seen = "";
 onStep = s => { if (/vẽ tranh/.test(s.message) && s.message !== seen) { seen = s.message; load().then(() => P.scenes.forEach((c, n) => { const card = $("s" + c.id), img = card?.querySelector("img"); if (c.picture && card && !img?.src.endsWith(c.picture) && !card.contains(document.activeElement)) card.replaceWith(sceneCard(c, n)); })); } };
-load().then(async () => { draw(); await loadVoices(); $("voices")?.replaceChildren(...(voices.voices || []).map(v => el("option", {value: v.name}, v.gender === "Male" ? "nam" : "nữ"))); });
+load().then(async () => { draw(); await loadVoices(); $("voices")?.replaceChildren(...(voices.voices || []).map(v => el("option", {value: v.name}, v.about || {Male: "nam", Female: "nữ"}[v.gender] || ""))); });

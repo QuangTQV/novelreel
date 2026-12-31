@@ -17,7 +17,7 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from . import comic, config, depth, effects, images, project, stop, story, tts
+from . import comic, config, depth, effects, images, project, stop, story, tts, vieneu
 from . import sound as soundscape
 
 log = logging.getLogger("novelreel.render")
@@ -60,9 +60,9 @@ def voice_file(key: str, data: dict, scene: dict) -> Path:
     return project.folder(key) / "voice" / (hashlib.sha256("\0".join(parts).encode()).hexdigest()[:20] + ".mp3")
 
 
-def speak(key: str) -> None:
+def speak(key: str, scenes: list[dict] | None = None) -> None:
     data = project.load(key)
-    todo = list({voice_file(key, data, s): s for s in data["scenes"]}.items())
+    todo = list({voice_file(key, data, s): s for s in scenes or data["scenes"]}.items())
     todo = [(path, s) for path, s in todo if not path.exists()]
     done = []
 
@@ -71,7 +71,10 @@ def speak(key: str) -> None:
         done.append(1)
         log.info("Đang tạo giọng đọc %s/%s", len(done), len(todo))
 
-    stop.each(one, todo, 3)
+    try:
+        stop.each(one, todo, 3)
+    finally:
+        vieneu.close()  # trả lại bộ nhớ trước khi dựng hình
 
 
 # --- phụ đề ---
@@ -133,8 +136,8 @@ def srt(lines: list) -> str:
     return "\n".join(f"{n}\n{_clock(a)} --> {_clock(b)}\n{text}\n" for n, (text, a, b) in enumerate(lines, 1))
 
 
-def ass(lines: list, titles: list, size: tuple[int, int], boxed: bool = False) -> str:
-    """boxed: nền tối sau phụ đề, để đọc được khi đè lên bóng thoại của truyện tranh."""
+def ass(lines: list, titles: list, size: tuple[int, int], boxed: bool = False, top: tuple[str, float] | None = None) -> str:
+    """boxed: nền tối sau phụ đề, để đọc được khi đè lên bóng thoại của truyện tranh. top: (tên, số giây) hiện suốt ở đầu video ngắn."""
     width, height = size
     tall = height > width
     face, letter = config.get("SUBTITLE_FONT", "Segoe UI" if os.name == "nt" else "Noto Sans"), round(min(size) * (0.058 if tall else 0.052))
@@ -148,6 +151,7 @@ WrapStyle: 0
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Line,{face},{letter},&H00FFFFFF,&H00FFFFFF,{'&H38141414' if boxed else '&H00141414'},&H80000000,-1,0,0,0,100,100,0,0,{'3,9,0' if boxed else '1,3.5,1.5'},2,{width // 12},{width // 12},{round(height * (0.17 if tall else 0.055))},1
 Style: Title,{face},{round(letter * 1.35)},&H00FFFFFF,&H00FFFFFF,&H00141414,&H80000000,-1,0,0,0,100,100,1,0,1,4,2,5,{width // 10},{width // 10},0,1
+Style: Top,{face},{round(letter * 1.1)},&H00FFFFFF,&H00FFFFFF,&H30141414,&H80000000,-1,0,0,0,100,100,0,0,3,14,0,8,{width // 10},{width // 10},{round(height * 0.09)},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -156,6 +160,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     clean = lambda t: t.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
     rows = [f"Dialogue: 0,{stamp(a)},{stamp(b)},Line,,0,0,0,,{clean(t)}" for t, a, b in lines]
     rows += [f"Dialogue: 1,{stamp(a)},{stamp(b)},Title,,0,0,0,,{{\\fad(400,400)}}{clean(t)}" for t, a, b in titles]
+    rows += [f"Dialogue: 1,{stamp(0)},{stamp(top[1])},Top,,0,0,0,,{clean(top[0])}"] if top else []
     return head + "\n".join(rows) + "\n"
 
 
@@ -325,8 +330,11 @@ def grid(width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
 
 def framings(shots: list[Shot]) -> list[Shot]:
     """Tranh phải giữ lâu thì xen toàn cảnh với cận cảnh cho đỡ đứng hình."""
-    out = []
+    out: list = []
     for shot in shots:
+        if isinstance(shot, Panel):
+            out.append(shot)
+            continue
         length = shot.end - shot.start
         with Image.open(shot.path) as opened:
             shape = opened.width / opened.height * shot.size[1] / shot.size[0]
@@ -467,11 +475,30 @@ def thumbnail(data: dict, picture: Path, out: Path) -> None:
     image.save(out, "JPEG", quality=92)
 
 
-def render(key: str) -> Path:
+def ready(key: str) -> None:
+    """Những thứ phải có trước khi dựng: giọng đọc, không khí nhạc, vị trí khuôn mặt."""
     speak(key)
     story.feel(key)
     images.aim(key)
+
+
+def pan(shots: list, picture: Path, size: tuple[int, int], item: dict, faces: list | None) -> Shot | Panel:
+    """Tranh ngang trong khung dọc: lia ngang trên nền mờ thay vì thu nhỏ đứng yên."""
+    start, end = item["start"], item["start"] + item["length"]
+    with Image.open(picture) as opened:
+        lying = opened.width > opened.height
+    if lying and size[1] > size[0]:
+        return Panel(picture, size, start, end, len(shots), len(shots) % 2 == 1, [faces] if faces else None)
+    return Shot(picture, size, start, end, len(shots), item["scene"].get("effect", ""), faces=faces)
+
+
+def render(key: str, clip: list[dict] | None = None, title: str = "", out: str = "video.mp4") -> Path:
+    """clip: chỉ dựng các cảnh này thành video dọc, không kèm phụ đề rời, mô tả và ảnh bìa."""
+    if not clip:
+        ready(key)
     data, base = project.load(key), project.folder(key)
+    if clip:
+        data.update(scenes=clip, shape="tall")
     if not data["scenes"]:
         raise RuntimeError("Chưa có cảnh nào")
     pictures = [project.picture_of(key, s) for s in data["scenes"]]
@@ -488,7 +515,7 @@ def render(key: str) -> Path:
         if shots and shots[-1].path == picture:
             shots[-1].end = item["start"] + item["length"]
         else:
-            shots.append(Shot(picture, size, item["start"], item["start"] + item["length"], len(shots), item["scene"].get("effect", ""), faces=aim["faces"] if aim.get("of") == picture.name else None))
+            shots.append(pan(shots, picture, size, item, aim["faces"] if aim.get("of") == picture.name else None))
     shots = shots if data.get("manga") else soften(framings(shots))
     lines, titles, named = [], [], {c["number"]: c["title"] for c in project.chapters(key)}
     room = 26 if data["shape"] == "tall" else 64
@@ -501,9 +528,10 @@ def render(key: str) -> Path:
             titles.append((named.get(last, ""), item["start"] + 0.2, item["start"] + min(4, item["length"])))
     work = base / "work"
     work.mkdir(exist_ok=True)
-    (base / "video.srt").write_text(srt(lines), encoding="utf-8")
-    (work / "text.ass").write_text(ass(lines if config.get("SUBTITLES", "1") != "0" else [], titles, size, bool(data.get("manga"))), encoding="utf-8")
-    (base / "description.txt").write_text(about(key, data, plan), encoding="utf-8")
+    if not clip:
+        (base / "video.srt").write_text(srt(lines), encoding="utf-8")
+        (base / "description.txt").write_text(about(key, data, plan), encoding="utf-8")
+    (work / "text.ass").write_text(ass(lines if config.get("SUBTITLES", "1") != "0" else [], titles, size, bool(data.get("manga")), (title, total) if title else None), encoding="utf-8")
 
     def sound(item):
         ffmpeg("-i", item["audio"], "-af", f"apad=whole_dur={item['length']:.5f}", "-t", f"{item['length']:.5f}", "-ar", "48000", "-ac", "1", work / f"{item['scene']['id']}.wav")
@@ -551,17 +579,23 @@ def render(key: str) -> Path:
         raise
     if failed:
         raise RuntimeError("ffmpeg dựng video lỗi: " + (work / "ffmpeg.log").read_text(encoding="utf-8", errors="replace")[-300:])
-    partial.replace(base / "video.mp4")
-    best = max((n for n, p in enumerate(pictures) if p), key=lambda n: ((data["scenes"][n].get("aim") or {}).get("cover", 0), -n))
-    cover = pictures[best]
-    if data.get("manga"):
-        shown = {n for s in data["scenes"] for n in s.get("panels", [])}
-        ranked = sorted((p for p in data["panels"] if p["id"] in shown), key=lambda p: -p["cover"] - ((p["box"][2] - p["box"][0]) > (p["box"][3] - p["box"][1])))
-        cover = next((c for c in (comic.path_of(key, data, p["id"]) for p in ranked) if c), cover)
-    thumbnail(data, cover, base / "thumbnail.jpg")
+    partial.replace(base / out)
+    if not clip:
+        cover(key, data, pictures, base / "thumbnail.jpg")
     for leftover in work.iterdir():
         try:
             leftover.unlink()
         except OSError:  # Windows còn giữ file nhật ký
             pass
-    return base / "video.mp4"
+    return base / out
+
+
+def cover(key: str, data: dict, pictures: list, out: Path) -> None:
+    """Ảnh bìa từ tranh AI chấm hợp nhất."""
+    best = max((n for n, p in enumerate(pictures) if p), key=lambda n: ((data["scenes"][n].get("aim") or {}).get("cover", 0), -n))
+    chosen = pictures[best]
+    if data.get("manga"):
+        shown = {n for s in data["scenes"] for n in s.get("panels", [])}
+        ranked = sorted((p for p in data["panels"] if p["id"] in shown), key=lambda p: -p["cover"] - ((p["box"][2] - p["box"][0]) > (p["box"][3] - p["box"][1])))
+        chosen = next((c for c in (comic.path_of(key, data, p["id"]) for p in ranked) if c), chosen)
+    thumbnail(data, chosen, out)

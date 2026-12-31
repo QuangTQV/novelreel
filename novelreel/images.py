@@ -12,7 +12,7 @@ import httpx
 from PIL import Image
 
 from . import config, project, remote, stop
-from .story import ask, look_at, small, soften
+from .story import ask, look_at, reuse, small, soften
 
 log = logging.getLogger("novelreel.images")
 
@@ -590,7 +590,7 @@ def draw(key: str, only: list[int] | None = None) -> int:
         portraits(key)
     data = project.load(key)
     todo = [s for s in data["scenes"] if (s["id"] in only if only is not None else not s["picture"] and not s["original"])]
-    done, failed, refused = [], [], []
+    done, failed, refused, blocked = [], [], [], []
 
     def one(scene: dict) -> None:
         if refused or len(failed) >= 5 and not done:  # hỏng hết thì dừng, khỏi tốn tiền
@@ -612,6 +612,8 @@ def draw(key: str, only: list[int] | None = None) -> int:
         except Exception as error:  # một cảnh lỗi không được làm hỏng cả lượt
             text = str(error) if isinstance(error, (RuntimeError, ValueError)) else type(error).__name__
             failed.append(text)
+            if isinstance(error, Blocked):
+                blocked.append(scene["id"])
             failed_scene(key, scene["id"], text)
         log.info("Đang vẽ tranh %s/%s", len(done) + len(failed), len(todo))
 
@@ -623,4 +625,8 @@ def draw(key: str, only: list[int] | None = None) -> int:
         raise RuntimeError(f"Không vẽ được tranh nào. {failed[-1]}")
     if only is None:
         polish(key, done)
+        if blocked and any(not a.get("text") for a in data["art"]):  # hơn là giữ tranh của cảnh trước, thường sai người
+            reuse(key, blocked)
+            for number in blocked:
+                failed_scene(key, number, "Nguồn vẽ tranh chặn cảnh này nên tạm dùng tranh gốc. Muốn vẽ thì tả nhẹ hơn rồi vẽ lại")
     return len(failed)

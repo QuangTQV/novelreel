@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import urlopen
 
-from . import book, colab, config, images, llm, project, remote, render, settings, stop, story, tts
+from . import book, colab, config, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu
 
 log = logging.getLogger("novelreel.web")
 TOKEN = secrets.token_urlsafe(16)  # chặn trang web khác gửi lệnh hộ
@@ -23,7 +23,7 @@ LOCK = threading.Lock()
 STATIC = Path(__file__).with_name("static")
 KINDS = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".mp3": "audio/mpeg",
          ".srt": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8"}
-RESULTS = ("video.mp4", "video.srt", "thumbnail.jpg", "description.txt")
+RESULTS = ("video.mp4", "video.srt", "thumbnail.jpg", "description.txt", *(f"short-{n}.mp4" for n in range(1, shorts.MOST + 1)))
 
 
 class Progress(logging.Handler):
@@ -56,6 +56,7 @@ STEPS = {
     "reuse": lambda key: story.reuse(key) or "Đã chọn tranh gốc cho các cảnh",
     "render": lambda key: render.render(key) and "Video đã xong",
     "all": everything,
+    "shorts": lambda key: f"Đã cắt {shorts.make(key)} video ngắn",
 }
 
 
@@ -65,6 +66,18 @@ def start(key: str, step: str, only: list[int] | None = None) -> None:
         raise ValueError("Không có bước này")
     if step in ("cast", "draw", "reuse") and project.load(key).get("manga"):
         raise ValueError("Truyện tranh dùng khung có sẵn, không cần vẽ")
+
+    def work():
+        if step == "draw" and only:
+            failed = images.draw(key, only)
+            return f"Có {failed} cảnh chưa vẽ được" if failed else "Đã vẽ lại"
+        return STEPS[step](key)
+
+    launch(key, work)
+
+
+def launch(key: str, job) -> None:
+    """Chạy nền một việc; job trả về câu báo xong."""
     with LOCK:
         if STATE["running"]:
             raise Busy("Đang làm một việc khác, chờ xong hoặc bấm Dừng")
@@ -73,12 +86,7 @@ def start(key: str, step: str, only: list[int] | None = None) -> None:
     def work():
         stop.begin()
         try:
-            if step == "draw" and only:
-                failed = images.draw(key, only)
-                done = f"Có {failed} cảnh chưa vẽ được" if failed else "Đã vẽ lại"
-            else:
-                done = STEPS[step](key)
-            STATE.update(done=done)
+            STATE.update(done=job())
         except stop.Stopped:
             STATE.update(done="Đã dừng. Chạy lại sẽ làm tiếp từ chỗ dở")
         except (RuntimeError, ValueError) as error:
@@ -112,7 +120,7 @@ def view(key: str) -> dict:
     else:
         minutes = data["minutes"] or story.default_minutes(data["mode"], parts)
     left = images.cost(data)
-    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab", "earlier")}, "more": bool(data.get("scripted")) and data["last"] < len(data["chapters"]), "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": story.comic.MODES if data.get("manga") else project.MODES,
+    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab", "earlier", "told")}, "more": bool(data.get("scripted")) and data["last"] < len(data["chapters"]), "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": story.comic.MODES if data.get("manga") else project.MODES,
             "pages": sum(len(c.get("pages", [])) for c in chapters),
             "estimate": {"characters": size, "parts": parts, "minutes": round(minutes, 1), "pictures": len(data["scenes"]) or round(minutes * 60 / story.seconds()), **left},
             "files": {name: int((project.folder(key) / name).stat().st_mtime) for name in RESULTS if (project.folder(key) / name).exists()}}
@@ -158,8 +166,9 @@ def commentary(data: dict) -> int | None:
     return round(100 * sum(len(s["voice"]) for s in marked if s["kind"] == "comment") / max(1, sum(len(s["voice"]) for s in marked)))
 
 
-def save(key: str, asked: dict) -> None:
-    """Người dùng sửa phần chung và hồ sơ nhân vật."""
+def save(key: str, asked: dict) -> int:
+    """Người dùng sửa phần chung và hồ sơ nhân vật. Trả về số video cùng bộ được sửa theo."""
+    moves: list[tuple[str, str]] = []
     line = lambda value, size=500: " ".join(str(value or "").split())[:size]
 
     def change(p):
@@ -178,6 +187,7 @@ def save(key: str, asked: dict) -> None:
                         twin.update(art=q["art"], sheet=bool(q.get("sheet")))
                     if was and was != twin["name"]:
                         story.rename(p, was, twin["name"])
+                        moves.append((was, twin["name"]))
                 elif name:
                     people.append({"name": name, "aliases": [line(a, 80) for a in q.get("aliases") or [] if line(a)][:8], "look": line(q.get("look")),
                                    "states": states(q.get("states")), "role": line(q.get("role")), "address": line(q.get("address")), "art": q.get("art") if q.get("art") in art else None,
@@ -185,7 +195,8 @@ def save(key: str, asked: dict) -> None:
                                    "origin": q.get("origin") if q.get("origin") in art else None, "sheet": bool(q.get("sheet"))})
                     was = line(q.get("was"), 80)
                     if was and was != name:  # đổi tên thì các cảnh và tranh đổi theo
-                        story.rename(p, was, name)
+                        story.rename(p, was, name, everywhere=True)
+                        moves.append((was, name))
             p["people"] = people
         if "pairs" in asked:
             p["pairs"] = story.pairs_from(asked["pairs"], p["people"])
@@ -224,7 +235,10 @@ def save(key: str, asked: dict) -> None:
             if (first, last) != (p["first"], p["last"]):
                 p.update(first=first, last=last, summaries={}, events=[], digest={}, missed=[], scenes=[], cut=0, scripted=False)
 
-    project.edit(key, change)
+    with project.LOCK:
+        old = project.load(key)
+        new = project.edit(key, change)
+        return series.spread(key, old, new, moves)
 
 
 def save_scene(key: str, asked: dict) -> None:
@@ -318,7 +332,8 @@ def home() -> bytes:
 
 def settings_page() -> bytes:
     return page("Cài đặt · NovelReel", '<h1>Cài đặt</h1><div id="settings"></div><p class="row"><button id="save" class="main">Lưu</button>'
-                '<button id="check">Thử các nguồn AI đọc chữ</button><button id="test-image">Vẽ thử một tranh</button></p><div id="result"></div>', "settings.js", groups=settings.current())
+                '<button id="check">Thử các nguồn AI đọc chữ</button><button id="test-image">Vẽ thử một tranh</button>'
+                + ("" if vieneu.ready() else '<button id="vieneu" title="Tải khoảng 300 MB, chạy ngay trên máy này">Cài giọng VieNeu</button>') + '</p><div id="result"></div>', "settings.js", groups=settings.current())
 
 
 class Server(ThreadingHTTPServer):
@@ -481,6 +496,8 @@ class Handler(BaseHTTPRequestHandler):
             if STATE["running"]:
                 raise Busy("Chờ việc đang chạy xong rồi hãy đổi cài đặt")
             settings.save(asked)
+        elif name == "install-vieneu":
+            launch("", lambda: vieneu.install() or "Đã cài giọng VieNeu. Hãy chọn nguồn giọng vieneu rồi bấm Lưu")
         elif name == "check-ai":
             return {"result": llm.check()}
         elif name == "test-image":
@@ -514,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         elif name == "save" and key:
             if STATE["running"] and STATE["key"] == key and {"mode", "first", "last"} & set(asked):
                 raise Busy("Đang xử lý truyện này, hãy dừng trước khi đổi chế độ hoặc chương")
-            save(key, asked)
+            return {"also": save(key, asked)}
         elif name == "scene" and key:
             save_scene(key, asked)
         elif name == "rewrite" and key:

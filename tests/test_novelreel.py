@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from novelreel import book, colab, comic, config, depth, effects, images, llm, project, remote, render, settings, stop, story, tts, web, worker
+from novelreel import book, colab, comic, config, depth, effects, images, llm, project, remote, render, series, settings, shorts, stop, story, tts, vieneu, web, worker
 
 TEXT = """Chương 1: Cơn mưa
 Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
@@ -56,7 +56,7 @@ def fake_ai(monkeypatch, **answers):
     asked = []
 
     def complete(system, user, pictures=()):
-        kind = next(k for k, mark in (("recalling", "các video trước của một bộ truyện"), ("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
+        kind = next(k for k, mark in (("picking", "video dọc dưới một phút"), ("recalling", "các video trước của một bộ truyện"), ("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
                                       ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
         asked.append((kind, system, user, list(pictures)))
         reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
@@ -1402,3 +1402,145 @@ def test_next_manga_video_reuses_the_pages(tmp_path, monkeypatch):
     data = project.load(new)
     assert (data["first"], data["last"], data["manga"], data["direction"]) == (2, 2, True, "rtl") and {p["chapter"] for p in data["panels"]} == {2}
     assert "Lan đi." in project.past(data) and data["scenes"]
+
+
+def edited(key, **changes):
+    """Như trang web gửi lên: cả danh sách nhân vật, kèm tên cũ."""
+    people = [{**q, "was": q["name"], **changes.get(q["name"], {})} for q in project.load(key)["people"]]
+    return web.save(key, {"people": people, **{k: v for k, v in changes.items() if k in ("pairs", "says", "places", "style")}})
+
+
+def test_corrections_reach_every_video_of_the_series(tmp_path, monkeypatch):
+    first, _ = first_part(tmp_path, monkeypatch, summary="Minh gặp Lan ở ngôi đền.")
+    second = project.follow(first)
+    story.script(second)
+    third = project.follow(second)
+    other = project.create(novel(tmp_path), mode="quick")
+    project.edit(second, lambda p: (p["people"][1].update(look="riêng của video 2"), p["scenes"][0].update(voice="Minh chạy. Bình Minh lên.", people=["Minh"])))
+    assert series.family(first) == sorted([second, third]) and series.family(third) == sorted([first, second]) and series.family(other) == []
+    assert edited(second, Minh={"name": "Trần Minh"}, Lan={"look": "girl, blue eyes"}, pairs="Lan -> Trần Minh: em / anh", says="Lan = Lan nhé") == 2
+    for key in (first, third):
+        data = project.load(key)
+        assert [q["name"] for q in data["people"]] == ["Lan", "Trần Minh"] and data["people"][0]["look"] == "girl, blue eyes" and data["says"] == "Lan = Lan nhé"
+        assert [(k["to"], k["self"], k["call"]) for k in data["pairs"]] == [("Trần Minh", "em", "anh")]
+    assert "Trần Minh gặp Lan" in " ".join(project.load(third)["earlier"]) and project.load(second)["scenes"][0]["people"] == ["Trần Minh"]
+    assert edited(first, **{"Trần Minh": {"look": "tall man"}}) >= 1 and project.load(second)["people"][1]["look"] == "riêng của video 2"  # đã sửa riêng thì giữ
+    assert edited(first) == 0
+    project.remove(second)
+    assert series.family(first) == []
+
+
+def test_merging_two_names_also_merges_them_in_the_series(tmp_path, monkeypatch):
+    first, _ = first_part(tmp_path, monkeypatch)
+    second = project.follow(first)
+    assert edited(first, Minh={"name": "Lan"}) == 1
+    data = project.load(second)
+    assert [q["name"] for q in data["people"]] == ["Lan"] and "Minh" in data["people"][0]["aliases"] and data["pairs"] == []
+
+
+def test_short_names_do_not_damage_ordinary_words():
+    data = {"scenes": [{"people": ["An"], "voice": "An bước vào an toàn. Bình An!", "cues": {"1": "An bước"}}], "art": [], "summaries": {"0": "An đi."}, "events": [{"what": "An ngã"}],
+            "panels": [{"see": "An ngồi an toàn", "say": ""}], "before": "An về."}
+    story.rename(data, "An", "Hà", everywhere=True)
+    assert data["scenes"][0]["voice"] == "Hà bước vào an toàn. Bình Hà!" and data["panels"][0]["see"] == "Hà ngồi an toàn" and data["before"] == "Hà về." and data["scenes"][0]["cues"]["1"] in data["scenes"][0]["voice"]
+    data["panels"][0]["see"] = "Có một cô gái tóc dài"
+    story.rename(data, "Cô gái tóc dài", "Lan")
+    assert data["panels"][0]["see"] == "Có một Lan"
+
+
+def test_shorts_are_checked_before_they_are_cut():
+    data = {"scenes": [{"id": n, "voice": "x"} for n in (3, 1, 7, 9)]}
+    good = {"from": 3, "to": 1, "hook": "Lan vừa mất chìa khóa.", "title": "Chìa khóa", "show": 7}
+    raw = {"shorts": [{**good, "from": 1, "to": 3}, {**good, "to": 9}, {**good, "hook": ""}, good, {**good, "from": 1, "to": 1}, {**good, "from": 7, "to": "x"}, {**good, "from": 7, "to": 9, "show": 99}]}
+    found = shorts.pick(data, {3: 10, 1: 12, 7: 15, 9: 40}, raw)
+    assert [(s["scenes"], s["show"]) for s in found] == [([3, 1], 7), ([7, 9], 7)]
+
+
+@pytest.mark.parametrize("comics", [False, True])
+def test_a_long_video_gives_vertical_shorts(tmp_path, monkeypatch, comics, site):
+    silent_voice(monkeypatch, 1)
+    monkeypatch.setattr(shorts, "SHORTEST", 4)
+    pick = {"shorts": [{"from": 1, "to": 3, "hook": "Lan bị bỏ lại một mình trong đền.", "title": "Một mình trong đền", "show": 2}]}
+    if comics:
+        fake_ai(monkeypatch, panels=seen, telling=told, reading={"summary": "Lan đi.", "people": [], "places": []}, checking={"problems": []}, picking=pick)
+        key = manga(tmp_path, mode="deep", last=2)
+        story.script(key)
+        project.edit(key, lambda p: p.update(scenes=[{**p["scenes"][0], "id": n, "voice": f"Lan đi tiếp bước {n}."} for n in (1, 2, 3)]))
+    else:
+        fake_ai(monkeypatch, picking=pick)
+        key = ready_scenes(tmp_path)
+    assert shorts.make(key) == 1
+    path = project.folder(key) / "short-1.mp4"
+    with_size = cv2.VideoCapture(str(path))
+    assert (with_size.get(cv2.CAP_PROP_FRAME_WIDTH), with_size.get(cv2.CAP_PROP_FRAME_HEIGHT)) == (1080, 1920) and 5.5 < render.seconds_of(path) < 8
+    with_size.release()
+    assert not (project.folder(key) / "video.srt").exists() and project.load(key)["shape"] == "wide" and project.load(key)["shorts"][0]["file"] == "short-1.mp4"
+    assert site(f"/result/{key}/short-1.mp4")[0] == 200
+
+
+def ready_scenes(tmp_path) -> str:
+    key = project.create(novel(tmp_path), mode="quick")
+    project.add_art(key, jpeg(size=(1600, 900)))
+    project.edit(key, lambda p: p.update(scripted=True, scenes=[{"id": n, "voice": f"Lan chạy bước {n}.", "chapter": 0, "at": 1, "people": [], "place": "", "image": "", "picture": "", "original": 1, "error": "", "mood": "calm"} for n in (1, 2, 3)]))
+    return key
+
+
+def test_voice_server_opens_when_needed_and_closes_after(tmp_path, monkeypatch):
+    url = "http://127.0.0.1:8911/v1"
+    vieneu.ensure(url)  # chưa cài thì không làm gì
+    assert not vieneu.RUNNING
+    vieneu.home().mkdir(parents=True)
+    (vieneu.home() / "installed").write_text("x")
+    (vieneu.home() / "openai_speech.py").write_text("""
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"data": ["Ngoc"]}')
+HTTPServer((os.environ["HOST"], int(os.environ["PORT"])), H).serve_forever()""")
+    monkeypatch.setattr(vieneu, "python", lambda: Path(__import__("sys").executable))
+    monkeypatch.setenv("VOICE_ENGINE", "vieneu")
+    monkeypatch.setenv("VIENEU_URL", url)
+    try:
+        assert tts.voices("tiếng Việt") == [{"name": "Ngoc", "gender": "", "about": ""}] and len(vieneu.RUNNING) == 1
+        vieneu.ensure(url)
+        assert len(vieneu.RUNNING) == 1
+    finally:
+        vieneu.close()
+    assert not vieneu._answers(url) and tts.voices("tiếng Việt") == [{"name": "Ngoc", "gender": "", "about": ""}] and not vieneu.RUNNING  # đã nhớ danh sách, không mở lại
+    (vieneu.home() / "openai_speech.py").write_text("raise SystemExit(3)")
+    with pytest.raises(RuntimeError, match="không mở được"):
+        vieneu.ensure(url)
+
+
+def test_changed_voice_server_is_not_installed(monkeypatch):
+    monkeypatch.setattr(vieneu.httpx, "get", lambda *a, **k: httpx.Response(200, content=b"print('khac')", request=httpx.Request("GET", "http://x")))
+    with pytest.raises(RuntimeError, match="không khớp"):
+        vieneu.install()
+    assert not vieneu.ready() and not (vieneu.home() / "openai_speech.py").exists()
+
+
+def test_blocked_scene_borrows_the_original_art(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHARACTER_SHEETS", "0")
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    fake_ai(monkeypatch, rewriting={"voice": "khác", "image": "fight again", "people": [], "place": ""}, choosing={"scenes": {}})
+    key = ready_scenes(tmp_path)
+    project.add_art(key, jpeg("red"))
+    project.edit(key, lambda p: (p["art"][1].update(text=True), [s.update(original=0, image="fight" if s["id"] == 2 else "calm") for s in p["scenes"]]))
+    monkeypatch.setattr(images, "_call", lambda url, headers, json: B64 if "calm" in json["prompt"] else (_ for _ in ()).throw(images.Blocked("chặn")))
+    assert images.draw(key) == 1
+    one, two, three = project.load(key)["scenes"]
+    assert one["picture"] and three["picture"] and not two["picture"] and two["original"] == 1 and "tạm dùng tranh gốc" in two["error"]
+    assert story.scene(project.load(key), {"original": 2}, "x")["original"] == 0  # tranh chỉ có chữ thì không chọn
+
+
+def test_narration_manner_is_carried_over(tmp_path, monkeypatch):
+    first, asked = first_part(tmp_path, monkeypatch)
+    project.edit(first, lambda p: p["scenes"][0].update(voice="Bù nhìn buồn bã, nó không có não. Minh cười."))
+    second = project.follow(first)
+    assert edited(first, Minh={"name": "Trần Minh"}) == 1
+    asked.clear()
+    story.script(second)
+    text = next(a[2] for a in asked if a[0] == "writing")
+    assert "<truoc>" in text and "nó không có não. Trần Minh cười." in text
+    assert "nó không có não" in project.load(project.follow(second))["told"] and "told" not in web.view(second)

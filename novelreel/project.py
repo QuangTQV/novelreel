@@ -137,7 +137,8 @@ def inherit(p: dict, key: str, old: dict, same_book: bool, new: str) -> None:
         latest = {(k["from"], k["to"]): {**k, "since": 0} for k in sorted(keep.get("pairs", []), key=lambda k: k["since"])}
         keep["pairs"] = list(latest.values())
     p.update(keep, voice=p["voice"] or old["voice"], part=old.get("part", 1) + 1, after={"key": key, "last": old["last"] if same_book else 0},
-             earlier=[t for t in (old.get("before", ""), *(old["summaries"][str(n)] for n in range(len(old["summaries"])))) if t])
+             earlier=[t for t in (old.get("before", ""), *(old["summaries"][str(n)] for n in range(len(old["summaries"])))) if t],
+             told=" ".join([old.get("told", ""), *(s["voice"] for s in old["scenes"])]).strip()[-6000:])
     for art in p["art"]:
         shutil.copyfile(home() / key / "art" / art["file"], home() / new / "art" / art["file"])
 

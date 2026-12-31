@@ -160,7 +160,32 @@ def join(p: dict, keep: str, also: str) -> bool:
     return True
 
 
-def rename(p: dict, was: str, name: str) -> None:
+def _swap(text: str, was: str, name: str, loose: bool = False) -> str:
+    """Thay nguyên từ, đúng chữ hoa thường để tên “An” không đụng tới “an toàn”. loose: tên tả người như “Cô gái” thì nhận cả “cô gái”."""
+    first = re.escape(was[0])
+    if loose and was[1:] == was[1:].lower() and " " in was:
+        first = f"[{re.escape(was[0].upper())}{re.escape(was[0].lower())}]"
+    return re.sub(rf"(?<!\w){first}{re.escape(was[1:])}(?!\w)", lambda _: name, text)
+
+
+def rename(p: dict, was: str, name: str, everywhere: bool = False) -> None:
+    """everywhere: người dùng sửa tên sai, nên lời đọc và bản tóm tắt cũng phải đổi. Gộp hai cách gọi thì không, vì lời đọc dùng cách gọi nào cũng đúng."""
+    if everywhere:
+        for item in p["scenes"]:
+            for field in ("voice", "before", "image"):
+                if item.get(field):
+                    item[field] = _swap(item[field], was, name)
+            if item.get("cues"):
+                item["cues"] = {n: _swap(str(t), was, name) for n, t in item["cues"].items()}
+        p["summaries"] = {n: _swap(t, was, name) for n, t in p["summaries"].items()}
+        for event in p["events"]:
+            event["what"] = _swap(event["what"], was, name)
+        for field in ("before", "told"):
+            if p.get(field):
+                p[field] = _swap(p[field], was, name)
+        if p.get("earlier"):
+            p["earlier"] = [_swap(t, was, name) for t in p["earlier"]]
+        p.pop("digest", None)
     for item in [*p["scenes"], *p["art"]]:
         field = "people" if "people" in item else "who"
         item[field] = list(dict.fromkeys(name if n == was else n for n in item[field]))
@@ -171,7 +196,7 @@ def rename(p: dict, was: str, name: str) -> None:
     for panel in p.get("panels", []):
         for field in ("see", "say"):
             if panel.get(field):
-                panel[field] = re.sub(rf"(?<!\w){re.escape(was)}(?!\w)", lambda _: name, panel[field], flags=re.I)
+                panel[field] = _swap(panel[field], was, name, loose=True)
     for k in p.get("pairs", []):
         k.update({side: name for side in ("from", "to") if k[side] == was})
     seen: dict = {}
@@ -304,7 +329,7 @@ SEEING = """Bạn xem tranh minh họa gốc của một tiểu thuyết, theo t
 Trả về JSON: {"pictures": [{"n": số, "who": ["tên nhân vật đúng như trong hồ sơ, chỉ khi khá chắc dựa vào ngoại hình"], "about": "tranh vẽ gì, tiếng Việt, một câu",
 "boxes": {"tên trong who": [trái, trên, phải, dưới]} chỉ khi tranh có từ hai người, khung ôm trọn người đó và ít dính người khác nhất, tính theo phần nghìn chiều rộng và chiều cao tranh,
 "wears": {"tên trong who": "ngoại hình ĐÚNG NHƯ THẤY trong tranh, tiếng Anh, 15-40 từ: tuổi, tóc, mũ, áo, váy hay quần, giày, phụ kiện kèm màu; chỗ nào tranh không cho thấy thì bỏ qua, không đoán; tranh đen trắng thì không ghi màu"},
-"solo": true nếu chỉ có một người và thấy rõ mặt, "text": true nếu tranh có nhiều chữ hoặc là trang bìa, quảng cáo, bản đồ}],
+"solo": true nếu chỉ có một người và thấy rõ mặt, "text": true nếu tranh có nhiều chữ, có tên chương hay chữ cái trang trí to, hoặc là trang bìa, quảng cáo, bản đồ}],
 "style": "nét vẽ chung bằng tiếng Anh, 15-35 từ: line art, coloring, shading, palette, era"}"""
 
 
@@ -417,7 +442,7 @@ def scene(data: dict, raw: dict, voice: str, chapter: int = 0, at: int = 0) -> d
     """Cảnh sạch từ câu trả lời của AI; tên lạ và tranh gốc không có thật bị bỏ."""
     names = {_same(n): p["name"] for p in data["people"] for n in (p["name"], *p.get("aliases", []))}
     people = list(dict.fromkeys(names[_same(w)] for w in raw.get("people") or [] if isinstance(w, str) and _same(w) in names))[:4]
-    original = raw.get("original") if raw.get("original") in {a["id"] for a in data["art"]} - {s.get("original") for s in data["scenes"]} else 0
+    original = raw.get("original") if raw.get("original") in {a["id"] for a in data["art"] if not a.get("text")} - {s.get("original") for s in data["scenes"]} else 0
     data["next"] = data.get("next", 0) + 1
     return {"id": data["next"], "voice": voice.strip(), "image": " ".join(str(raw.get("image") or "").split())[:900], "people": people,
             "place": str(raw.get("place") or "")[:80], "original": original, "picture": "", "chapter": chapter, "at": at or chapter,
@@ -640,6 +665,8 @@ def write(key: str) -> None:
             ("Kết bài bằng nhận định chung và một câu hỏi cho người xem." if n == count - 1 else "Chưa kết bài.")
         if project.past(data) and not n:
             where = f"Đây là video thứ {data.get('part', 2)} của loạt, kể tiếp video trước. Câu đầu vẫn vào thẳng điều gây tò mò của phần này, rồi nhắc chuyện trước trong một hai câu; đừng kể lại dài, đừng giới thiệu nhân vật cũ như người mới. " + where
+            if data.get("told"):
+                where += f"\nLời kể của các video trước, chỉ để giữ đúng cách gọi từng nhân vật (đã gọi ai là anh, cô hay nó thì gọi y như vậy) và giọng kể, không chép lại: <truoc>{data['told']}</truoc>"
         telling, form = (comic.TELLING, comic.SCRIPT) if manga else (WRITING, SCRIPT)
         reply = ask(telling[data["mode"]] + "\n" + form.format(language=data["language"]) + extra,
                     f"{bible(data)}\n\nMạch toàn truyện:\n{story_line}\n\nSự kiện chính của đoạn này:\n{events or '(tự chọn)'}\n\n{where}\nLời bình ngay trước: {spoken or '(chưa có)'}\n\n"
@@ -772,14 +799,15 @@ CHOOSING = """Bạn chọn tranh có sẵn cho từng cảnh của một video k
 Ưu tiên đúng nhân vật và nơi chốn, rồi tới không khí. Hai cảnh liền nhau nên dùng tranh khác nhau, và dùng đều các tranh hợp."""
 
 
-def reuse(key: str) -> None:
-    """Không vẽ: chọn tranh gốc cho mọi cảnh chưa có tranh. AI không trả lời được thì chọn theo nhân vật."""
+def reuse(key: str, only: list[int] | None = None) -> None:
+    """Không vẽ: chọn tranh gốc cho mọi cảnh chưa có tranh, hoặc chỉ các cảnh `only`. AI không trả lời được thì chọn theo nhân vật."""
     data = project.load(key)
     art = [a for a in data["art"] if not a.get("text")] or data["art"]
     if not art:
         raise RuntimeError("Không có tranh gốc nào để dùng")
     ids = {a["id"] for a in art}
-    left = [s for s in data["scenes"] if not s["picture"] and not s["original"]]
+    left = [s for s in data["scenes"] if not s["picture"] and not s["original"] and (only is None or s["id"] in only)]
+    waiting = {s["id"] for s in left}
     chosen: dict[int, int] = {}
     listing = "\n".join(f"Tranh {a['id']}: {', '.join(a['who'])}. {a['about']}" for a in art)
     for start in range(0, len(left), 80):
@@ -795,7 +823,7 @@ def reuse(key: str) -> None:
     def change(p):
         times: dict[int, int] = {}
         for s in p["scenes"]:
-            if not s["picture"] and not s["original"]:
+            if s["id"] in waiting and not s["picture"] and not s["original"]:
                 s["original"] = chosen.get(s["id"]) or min(art, key=lambda a: (-len(set(a["who"]) & set(s["people"])), times.get(a["id"], 0)))["id"]
             times[s["original"]] = times.get(s["original"], 0) + 1
 
