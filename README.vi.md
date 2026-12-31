@@ -66,15 +66,39 @@ Cần hai thứ, đều chỉnh trong trang **Cài đặt**.
 | Nguồn | Model mặc định | Giá |
 | --- | --- | --- |
 | `agnes` | agnes-image-2.5-flash | Được quảng cáo là miễn phí, hãy tự xem điều khoản và hạn mức |
-| `fal` | FLUX.2 klein 9B | 0,011 USD mỗi megapixel, tính cả tranh mẫu: khoảng 0,03-0,05 USD một tranh |
+| `fal` | FLUX.2 klein 9B | 0,011 USD mỗi megapixel, tính cả tranh mẫu: khoảng 0,03-0,05 USD một tranh. Đổi `FAL_MODEL` sang `blackforestlabs/flux-3/klein` thì khoảng 0,011 USD |
 | `gemini` | gemini-nano-banana-3 | Xem bảng giá của Google |
+| `kaggle` | FLUX.2 klein 4B trên GPU của Kaggle | Miễn phí, chỉ cho dùng cá nhân, phi thương mại. Xem bên dưới |
+| `local` | Máy chủ của bạn, có API ảnh kiểu OpenAI | Miễn phí, cần máy đủ mạnh |
 | `openai` | gpt-image-2 | Xem bảng giá của OpenAI. Dịch vụ có API ảnh kiểu OpenAI cũng dùng được, chỉ cần đổi `OPENAI_IMAGE_URL` |
 
 Mỗi video chỉ dùng một nguồn, vì mỗi nguồn vẽ một kiểu.
 
+### Vẽ bằng GPU của Kaggle, máy yếu vẫn dùng được
+
+1. Tạo tài khoản [Kaggle](https://www.kaggle.com) và xác minh số điện thoại.
+2. Tạo token ở [kaggle.com/settings/api](https://www.kaggle.com/settings/api), dán vào ô **Kaggle: token** trong **Cài đặt**.
+3. Chọn nguồn `kaggle`, lưu, rồi bấm **Vẽ tranh còn thiếu** như bình thường.
+
+NovelReel gửi cả lô tranh lên một notebook **riêng tư**, chờ vẽ xong, tải về rồi xóa notebook và dữ liệu đã gửi. Tắt máy giữa chừng cũng không sao, lần sau bấm vẽ là lấy tiếp.
+
+- **Chỉ dùng cá nhân, phi thương mại** theo [điều khoản Kaggle](https://www.kaggle.com/terms). Video để kiếm tiền thì hãy dùng nguồn khác.
+- Mỗi lô phải chờ mở máy và tải model, nên hãy vẽ cả video một lần. Vẽ lại lẻ từng tranh sẽ chậm.
+- Kaggle giới hạn số giờ GPU mỗi tuần, xem trong tài khoản của bạn.
+
 **Chưa có nguồn vẽ tranh** thì vẫn làm được video: dùng tranh gốc cho mọi cảnh, tự đưa ảnh vào, hoặc chép lời nhắc của cảnh sang ứng dụng vẽ bất kỳ rồi đưa kết quả về.
 
-Giọng đọc mặc định của Microsoft Edge, miễn phí nhưng không phải API chính thức. Có thể dùng giọng kiểu OpenAI hoặc ElevenLabs. Nhạc nền: bỏ file `.mp3` bạn được phép dùng vào `assets/music`.
+### Giọng đọc
+
+| Nguồn | Giọng Việt | Ghi chú |
+| --- | --- | --- |
+| `edge` (mặc định) | 2 | Miễn phí, nhưng không phải API chính thức |
+| `google` | 30 giọng Chirp 3 HD | Cần khóa Google Cloud. Miễn phí 1 triệu ký tự mỗi tháng, sau đó 30 USD một triệu |
+| `vieneu` | 25 giọng ba miền | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) chạy trên máy bạn: mở `apps/openai_speech.py` của họ trước |
+| `openai`, `elevenlabs` | Đa ngôn ngữ | Trả phí |
+
+Tên riêng đọc sai thì ghi `Kirito = Ki ri tô` vào ô **Cách đọc tên riêng**: giọng đọc theo cách ghi, phụ đề vẫn hiện tên gốc.
+ Nhạc nền: bỏ file `.mp3` bạn được phép dùng vào `assets/music`.
 
 ## Sử dụng
 
@@ -94,6 +118,14 @@ python -m novelreel resume <mã dự án>                                       
 - Xem lại hồ sơ nhân vật trước khi vẽ. Tranh mẫu và phần tả ngoại hình quyết định nhiều nhất.
 - Nhân vật xuất hiện nhiều lần mà chưa có tranh gốc sẽ được vẽ chân dung trước, rồi lấy chân dung đó làm mẫu.
 
+- Nhân vật đổi trang phục, bị thương hay lớn lên thì hồ sơ ghi theo chương, ví dụ `12: school uniform`. AI tự ghi khi đọc, bạn sửa được.
+- Tranh gốc có nhiều người được cắt riêng từng người làm mẫu, để model không vẽ lẫn mặt.
+
+**Để review đúng truyện và có góc nhìn riêng**
+- Mỗi cảnh review ghi lại đoạn truyện mà nó dựa vào. Sau đó AI đối chiếu lại: chỗ sai có trích dẫn chứng minh thì được sửa, chỗ chưa chắc thì tô vàng cho bạn xem.
+- Review kĩ còn liệt kê những bước ngoặt có thể đã bị bỏ sót.
+- Ghi suy nghĩ của bạn vào ô **Nhận xét của bạn**, AI sẽ đưa vào video. Bạn cũng chọn được kể hết hay giấu kết truyện.
+
 **Để không tốn quá tay**
 - Trang dự án hiện số tranh còn phải vẽ, kèm giá ước tính với model `fal` mặc định.
 - Tăng `SECONDS_PER_PICTURE` để ít tranh hơn, giảm `REFERENCES` để tranh trên `fal` rẻ hơn.
@@ -105,6 +137,10 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 
 | Phần | Tình trạng |
 | --- | --- |
+| Kịch bản bám nguyên văn và bước đối chiếu | Chạy thật bằng Claude với cùng truyện ngắn đó. Truyện dài mới qua test tự động |
+| Chiều sâu, cận cảnh, mưa, tuyết, hoa, tàn lửa | Đã dựng và xem khung hình trên tranh thật |
+| Vẽ bằng Kaggle | **Chưa chạy trên Kaggle thật.** Mới thử với công cụ Kaggle giả lập |
+| Giọng Google và VieNeu | Mới thử với máy chủ giả |
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows: video 115 giây dựng trong 70 giây, máy i5-1135G7 4 nhân |
 | Giao diện web | Đã bấm thử trong Edge |
@@ -115,7 +151,8 @@ AI có thể kể sai. Hãy đối chiếu kịch bản với truyện trước 
 
 ## Quyền riêng tư và bản quyền
 
-- Dự án nằm trong thư mục `data` trên máy bạn. Chữ trong truyện và bản thu nhỏ của tranh gốc được gửi tới AI bạn chọn, mô tả cảnh và tranh mẫu tới nguồn vẽ tranh, lời đọc tới dịch vụ giọng.
+- Dự án nằm trong thư mục `data` trên máy bạn. Chữ trong truyện và bản thu nhỏ của tranh gốc được gửi tới AI bạn chọn, mô tả cảnh và tranh mẫu tới nguồn vẽ tranh, lời đọc tới dịch vụ giọng. Với `kaggle`, các thứ này được tải lên tài khoản Kaggle của bạn ở chế độ riêng tư rồi xóa sau khi lấy tranh.
+- YouTube không cho kiếm tiền từ video [chỉ đọc lại nội dung của người khác](https://support.google.com/youtube/answer/1311392), kể cả khi được phép. Trang dự án sẽ nhắc trước khi bạn đăng.
 - Chỉ dùng truyện và tranh bạn có quyền dùng. Chế độ đầy đủ đọc lại toàn bộ tác phẩm nên muốn đăng thì cần tác giả cho phép. NovelReel không tải truyện từ trang web.
 - Hãy ghi rõ khi video dùng tranh và giọng AI, vì nền tảng có thể yêu cầu. File mô tả tạo ra đã có sẵn câu này.
 
@@ -132,6 +169,8 @@ uv run python -m pytest
 | [story.py](novelreel/story.py) | Hồ sơ nhân vật, kịch bản, chia cảnh |
 | [images.py](novelreel/images.py) | Tranh mẫu, lời nhắc và nguồn vẽ tranh |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Giọng, phụ đề, video |
+| [remote.py](novelreel/remote.py), [worker.py](novelreel/worker.py) | Vẽ trên GPU của Kaggle |
+| [depth.py](novelreel/depth.py), [effects.py](novelreel/effects.py) | Chiều sâu, mưa, tuyết |
 | [web.py](novelreel/web.py), [static](novelreel/static) | Giao diện |
 
 ## Giấy phép

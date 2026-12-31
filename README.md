@@ -72,15 +72,40 @@ You need two things. Both are configured on the **Cài đặt** (Settings) page.
 | Source | Default model | Cost |
 | --- | --- | --- |
 | `agnes` | agnes-image-2.5-flash | Advertised as free; check their terms and limits |
-| `fal` | FLUX.2 klein 9B | $0.011 per megapixel, reference images included: about $0.03 to $0.05 per picture |
+| `fal` | FLUX.2 klein 9B | $0.011 per megapixel, reference images included: about $0.03 to $0.05 per picture. Set `FAL_MODEL` to `blackforestlabs/flux-3/klein` for about $0.011 |
 | `gemini` | gemini-nano-banana-3 | See Google's price list |
+| `kaggle` | FLUX.2 klein 4B on Kaggle's GPUs | Free, personal and non-commercial use only. See below |
+| `local` | Your own server with an OpenAI-style image API | Free, needs a capable machine |
 | `openai` | gpt-image-2 | See OpenAI's price list. Any service with an OpenAI-style image API works by changing `OPENAI_IMAGE_URL` |
 
 One video uses one image service only, because each draws in a different style.
 
+### Drawing on Kaggle's GPUs, even from a weak computer
+
+1. Create a [Kaggle](https://www.kaggle.com) account and verify your phone number.
+2. Create a token at [kaggle.com/settings/api](https://www.kaggle.com/settings/api) and paste it into **Kaggle: token** in **Cài đặt** (Settings).
+3. Choose `kaggle` as the image source, save, then draw as usual.
+
+NovelReel sends the whole batch to a **private** notebook, waits, downloads the pictures, then deletes the notebook and the uploaded data. If you close it halfway, drawing again picks up the same batch.
+
+- **Personal, non-commercial use only** under [Kaggle's terms](https://www.kaggle.com/terms). Use another source for videos you monetize.
+- Every batch waits for a machine to start and a model to download, so draw the whole video at once. Redrawing single pictures is slow.
+- Kaggle limits GPU hours per week; your account page shows what is left.
+
 **Without an image service** you can still use the original art for every scene, upload your own pictures, or copy a scene's prompt into any image app and upload the result.
 
-Voices come from Microsoft Edge by default. They are free, but not an official API. OpenAI-style and ElevenLabs voices are also supported. Put `.mp3` files you may use into `assets/music` for background music.
+### Voices
+
+| Source | Vietnamese voices | Notes |
+| --- | --- | --- |
+| `edge` (default) | 2 | Free, but not an official API |
+| `google` | 30 Chirp 3 HD voices | Needs a Google Cloud key. 1 million characters a month free, then $30 per million |
+| `vieneu` | 25, from three regions | [VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS) on your computer: start their `apps/openai_speech.py` first |
+| `openai`, `elevenlabs` | Multilingual | Paid |
+
+If a name is mispronounced, write `Kirito = Ki ri tô` under **Cách đọc tên riêng** (how to say names). The voice follows it and the subtitles keep the original name.
+
+Put `.mp3` files you may use into `assets/music` for background music.
 
 ## Use
 
@@ -100,6 +125,14 @@ python -m novelreel resume <project>                                            
 - Check the character sheet before drawing. The reference picture and the description matter most.
 - Characters that appear more than once but have no art get a portrait first, which is then used as their reference.
 
+- When a character changes clothes, gets hurt or grows up, the sheet records it by chapter, for example `12: school uniform`. The AI fills this in while reading and you can edit it.
+- Group art is cut into one reference per person, so the model does not mix up faces.
+
+**For reviews that are accurate and your own**
+- Every review scene records the passage it is based on. The AI then checks it again: errors proven by a quote are corrected, and doubtful ones are highlighted for you.
+- In-depth reviews also list turning points that may have been left out.
+- Write your thoughts under **Nhận xét của bạn** (your commentary) and the AI works them into the video. You also choose whether the ending is revealed.
+
 **To control cost**
 - The project page shows how many pictures are left to draw, with a price estimate for the default `fal` model.
 - Raise `SECONDS_PER_PICTURE` for fewer pictures, or lower `REFERENCES` for cheaper ones on `fal`.
@@ -112,6 +145,10 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Part | Status |
 | --- | --- |
 | Reading, characters, matching art, all three scripts | Run with Claude on one short story of three chapters |
+| Scripts based on the original text, and the check against it | Run with Claude on the same short story. Long novels: automated tests only |
+| Depth, close views, rain, snow, petals, embers | Rendered on real art and checked frame by frame |
+| Drawing on Kaggle | **Not yet run on the real Kaggle.** Tested with a simulated Kaggle tool |
+| Google and VieNeu voices | Tested with a fake server only |
 | Voice, subtitles, video | Run on Windows: a 115-second video rendered in 70 seconds on a 4-core i5-1135G7 |
 | Web interface | Clicked through in Edge |
 | **Image services** | **Only tested against a fake server.** Requests follow each service's documentation, but no real picture has been generated yet |
@@ -121,7 +158,8 @@ AI makes mistakes. Check the script against the novel before you publish.
 
 ## Privacy and copyright
 
-- Projects stay in the `data` folder on your computer. The novel's text and small copies of the art go to the AI you choose, scene descriptions and reference art go to the image service, and narration goes to the voice service.
+- Projects stay in the `data` folder on your computer. The novel's text and small copies of the art go to the AI you choose, scene descriptions and reference art go to the image service, and narration goes to the voice service. With `kaggle`, these are uploaded privately to your own Kaggle account and deleted once the pictures are back.
+- YouTube does not monetize videos that [only read other people's work](https://support.google.com/youtube/answer/1311392), even with permission. The project page reminds you before you publish.
 - Use novels and art you have the right to use. Full mode reproduces the entire text, so publishing it needs the author's permission. NovelReel does not download novels from websites.
 - Say so when a video uses AI images and voices; platforms may require it. The generated description already mentions it.
 
@@ -138,6 +176,8 @@ uv run python -m pytest
 | [story.py](novelreel/story.py) | Character sheet, scripts and scenes |
 | [images.py](novelreel/images.py) | Reference pictures, prompts and image services |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Voice, subtitles and video |
+| [remote.py](novelreel/remote.py), [worker.py](novelreel/worker.py) | Drawing on Kaggle's GPUs |
+| [depth.py](novelreel/depth.py), [effects.py](novelreel/effects.py) | Depth, rain and snow |
 | [web.py](novelreel/web.py), [static](novelreel/static) | Interface |
 
 ## License
