@@ -39,6 +39,9 @@ def draw_all(key: str) -> str:
 
 def everything(key: str) -> str:
     story.script(key)
+    if project.load(key).get("manga"):
+        render.render(key)
+        return "Video đã xong"
     note = draw_all(key)
     render.render(key)
     return "Video đã xong" + (f". {note}" if note != "Đã vẽ xong" else "")
@@ -60,6 +63,8 @@ def start(key: str, step: str, only: list[int] | None = None) -> None:
     project.load(key)
     if step not in STEPS:
         raise ValueError("Không có bước này")
+    if step in ("cast", "draw", "reuse") and project.load(key).get("manga"):
+        raise ValueError("Truyện tranh dùng khung có sẵn, không cần vẽ")
     with LOCK:
         if STATE["running"]:
             raise Busy("Đang làm một việc khác, chờ xong hoặc bấm Dừng")
@@ -100,12 +105,15 @@ def view(key: str) -> dict:
     parts = len(story.parts(chapters))
     if data["scenes"]:
         minutes = sum(len(s["voice"]) for s in data["scenes"]) / story.rate(data["scenes"][0]["voice"]) / 60
+    elif data["mode"] == "full" and data.get("manga"):
+        minutes = story.comic.words(data) / 190 if data["panels"] else 0
     elif data["mode"] == "full":
         minutes = size / story.rate(chapters[0]["text"]) / 60
     else:
         minutes = data["minutes"] or story.default_minutes(data["mode"], parts)
     left = images.cost(data)
-    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab")}, "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": project.MODES,
+    return {**{k: v for k, v in data.items() if k not in ("summaries", "events", "digest", "kaggle", "colab")}, "advice": advice(data), "waiting": bool(data.get("kaggle")), "colab": bool(data.get("colab")), "rightsNames": project.RIGHTS, "read": len(data["summaries"]), "key": key, "modes": story.comic.MODES if data.get("manga") else project.MODES,
+            "pages": sum(len(c.get("pages", [])) for c in chapters),
             "estimate": {"characters": size, "parts": parts, "minutes": round(minutes, 1), "pictures": len(data["scenes"]) or round(minutes * 60 / story.seconds()), **left},
             "files": {name: int((project.folder(key) / name).stat().st_mtime) for name in RESULTS if (project.folder(key) / name).exists()}}
 
@@ -127,6 +135,8 @@ def advice(data: dict) -> list[str]:
         out.append("Thêm nhận xét của chính bạn trong Tùy chọn: video tóm tắt thuần túy dễ bị coi là nội dung lặp lại, thiếu góc nhìn riêng.")
     if data.get("rights") in ("", "none"):
         out.append("Bạn chưa xác nhận có quyền dùng truyện này. Đăng công khai cần được tác giả cho phép; tranh gốc cũng có bản quyền riêng.")
+    if data.get("manga") and data.get("rights") not in ("own", "free"):
+        out.append("Video chiếu nhiều khung truyện dễ bị chủ sở hữu khiếu nại bản quyền, kể cả khi là review. Chỉ dùng số khung cần thiết, và ghi tên tác giả, nhà xuất bản trong mô tả.")
     return out
 
 
@@ -171,6 +181,8 @@ def save(key: str, asked: dict) -> None:
             p["minutes"] = max(0.0, min(180.0, float(asked["minutes"] or 0)))
         if "translate" in asked:
             p["translate"] = bool(asked["translate"])
+        if p.get("manga") and asked.get("direction") in ("rtl", "ltr", "down") and asked["direction"] != p["direction"]:
+            p.update(direction=asked["direction"], panels=[], summaries={}, events=[], digest={}, missed=[], scenes=[], cut=0, scripted=False)
         if asked.get("shape") in project.SIZES:
             p["shape"] = asked["shape"]
         if asked.get("mode") in project.MODES and asked["mode"] != p["mode"]:
@@ -213,6 +225,12 @@ def save_scene(key: str, asked: dict) -> None:
             now["people"] = [n for n in dict.fromkeys(asked["people"]) if n in {q["name"] for q in p["people"]}][:4]
         if "place" in asked:
             now["place"] = str(asked["place"])[:80]
+        if "panels" in asked and p.get("manga"):
+            real = {x["id"] for x in p["panels"]}
+            panels = [int(n) for n in asked["panels"] if int(n) in real][:12]
+            if not panels:
+                raise ValueError("Cảnh cần ít nhất một khung có thật, hãy xem số khung ở mục Các khung truyện")
+            now["panels"] = panels
         if "original" in asked:
             now.update(original=asked["original"] if asked["original"] in {a["id"] for a in p["art"]} else 0, error="")
             if now["original"]:
@@ -223,6 +241,9 @@ def save_scene(key: str, asked: dict) -> None:
                 raise ValueError("Cảnh chỉ có một câu, không tách được")
             p["next"] = p.get("next", 0) + 1
             p["scenes"].insert(at + 1, {**now, "id": p["next"], "voice": "".join(lines[len(lines) // 2:]).strip(), "picture": "", "original": 0, "error": ""})
+            if len(now.get("panels", [])) > 1:
+                half = (len(now["panels"]) + 1) // 2
+                p["scenes"][at + 1]["panels"], now["panels"] = now["panels"][half:], now["panels"][:half]
             now["voice"] = "".join(lines[:len(lines) // 2]).strip()
 
     project.edit(key, change)
@@ -244,8 +265,10 @@ def home() -> bytes:
     modes = "".join(f'<option value="{k}"{" selected" if k == "quick" else ""}>{escape(v)}</option>' for k, v in project.MODES.items())
     return page("NovelReel", f"""<h1>Biến truyện thành video</h1>
 <form id="new" class="panel">
-<label class="wide">File truyện <input type="file" name="book" accept="{",".join(book.KINDS)}" required><small>{", ".join(k[1:].upper() for k in book.KINDS)}. EPUB có sẵn tranh thì tranh được lấy ra luôn</small></label>
-<label class="wide">Tranh gốc (không bắt buộc) <input type="file" name="art" accept="image/*" multiple><small>Đặt tên file theo tên nhân vật thì khớp chính xác nhất, ví dụ <i>Lan Anh.jpg</i></small></label>
+<label class="wide">File truyện <input type="file" name="book" accept="{",".join((*book.KINDS, ".cbz", ".zip"))}" required><small>Tiểu thuyết: {", ".join(k[1:].upper() for k in book.KINDS)}. Truyện tranh: CBZ, ZIP, PDF, EPUB; mỗi thư mục trong file nén là một chương</small></label>
+<label>Loại truyện <select name="kind"><option value="novel">Tiểu thuyết, AI vẽ tranh</option><option value="manga">Truyện tranh, dùng khung có sẵn</option></select></label>
+<label data-for="manga">Chiều đọc <select name="direction"><option value="rtl">Phải sang trái (manga Nhật)</option><option value="ltr">Trái sang phải (comic, manhua)</option><option value="down">Trên xuống (webtoon)</option></select></label>
+<label class="wide" data-for="novel">Tranh gốc (không bắt buộc) <input type="file" name="art" accept="image/*" multiple><small>Đặt tên file theo tên nhân vật thì khớp chính xác nhất, ví dụ <i>Lan Anh.jpg</i></small></label>
 <label>Tên truyện <input name="title" placeholder="lấy từ file"></label>
 <label>Chế độ <select name="mode">{modes}</select></label>
 <label>Khổ video <select name="shape"><option value="wide">Ngang 16:9</option><option value="tall">Dọc 9:16</option></select></label>
@@ -253,7 +276,7 @@ def home() -> bytes:
 <label>Từ chương <input name="first" type="number" min="1" value="1"></label>
 <label>Đến chương <input name="last" type="number" min="1" placeholder="tự chọn"></label>
 <label>Ngôn ngữ lời đọc <input name="language" value="tiếng Việt"></label>
-<label class="check"><input type="checkbox" name="translate" value="1"> Chế độ đầy đủ: truyện đang ở tiếng khác, hãy dịch</label>
+<label class="check" data-for="novel"><input type="checkbox" name="translate" value="1"> Chế độ đầy đủ: truyện đang ở tiếng khác, hãy dịch</label>
 <label>Kết truyện (review) <select name="spoil"><option value="all">Kể hết</option><option value="hint">Chỉ gợi mở</option><option value="none">Giấu hoàn toàn</option></select></label>
 <label>Quyền dùng truyện <select name="rights"><option value="">Chưa chọn</option>{"".join(f'<option value="{k}">{v}</option>' for k, v in project.RIGHTS.items())}</select></label>
 <label class="wide">Nhận xét của bạn (review) <textarea name="opinion" rows="2" placeholder="Bạn thích, chê hay nghĩ gì về truyện? AI sẽ đưa vào video đúng ý bạn"></textarea></label>
@@ -345,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[0] == "crop" and parts[2].isdigit():
                 art = next(a for a in project.load(parts[1])["art"] if a["id"] == int(parts[2]))
                 return self._send(images.sample(parts[1], {**art, "box": (art.get("boxes") or {}).get(parts[3])}, 500), "image/jpeg")
-            if len(parts) == 4 and parts[0] == "file" and parts[2] in ("art", "pictures") and re.fullmatch(r"[\w-]+\.jpg", parts[3]):
+            if len(parts) == 4 and parts[0] == "file" and parts[2] in ("art", "pictures", "panels") and re.fullmatch(r"[\w-]+\.jpg", parts[3]):
                 return self._file(project.folder(parts[1]) / parts[2] / parts[3])
         except (BrokenPipeError, ConnectionError):
             return
@@ -400,14 +423,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _new(self, query: dict, body: bytes) -> str:
         suffix = Path(query.get("name", "")).suffix.lower()
-        if suffix not in book.KINDS:
+        comics = query.get("kind") == "manga" or suffix in (".cbz", ".zip", ".cbr", ".rar")
+        if not comics and suffix not in book.KINDS:
             raise ValueError(f"Chỉ nhận file {', '.join(book.KINDS)}")
+        if not re.fullmatch(r"\.[a-z0-9]{1,5}", suffix):
+            raise ValueError("Tên file thiếu đuôi")
         path = config.data_dir() / f"upload-{secrets.token_hex(4)}{suffix}"
         path.write_bytes(body)
         try:
             return project.create(path, query.get("title") or Path(query["name"]).stem * (suffix != ".epub"), query.get("mode", "quick"), query.get("shape", "wide"),
                                   query.get("language", ""), query.get("translate") == "1", float(query.get("minutes") or 0), int(query.get("first") or 1),
-                                  int(query.get("last") or 0), query.get("notes", ""), spoil=query.get("spoil", "all"), opinion=query.get("opinion", ""), rights=query.get("rights", ""))
+                                  int(query.get("last") or 0), query.get("notes", ""), spoil=query.get("spoil", "all"), opinion=query.get("opinion", ""), rights=query.get("rights", ""), manga=comics, direction=query.get("direction", "rtl"))
         finally:
             path.unlink(missing_ok=True)
 

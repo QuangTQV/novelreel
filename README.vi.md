@@ -2,7 +2,7 @@
 
 [English](README.md) | **Tiếng Việt**
 
-**Biến light novel, web novel thành video có tranh minh họa và giọng đọc.**
+**Biến light novel, web novel, manga thành video có giọng đọc.**
 
 NovelReel đọc truyện, lập hồ sơ nhân vật, chia cảnh rồi vẽ tranh cho từng cảnh, lấy tranh gốc của truyện làm mẫu để nhân vật giữ đúng ngoại hình. Sau đó nó thêm giọng đọc, phụ đề, chuyển động chậm và chuyển cảnh mượt.
 
@@ -17,6 +17,24 @@ NovelReel đọc truyện, lập hồ sơ nhân vật, chia cảnh rồi vẽ tr
 | **Review nhanh** (`quick`) | Mạch chính và những bước ngoặt đắt nhất | Khoảng 2,5 phút |
 
 Ở chế độ đầy đủ, AI chỉ quyết định cảnh bắt đầu và kết thúc ở đâu. Lời đọc do chương trình cắt thẳng từ file của bạn, nên không câu nào bị bỏ hay viết lại.
+
+## Manga, webtoon, comic
+
+Đưa vào file CBZ, ZIP, PDF hoặc EPUB (dòng lệnh nhận cả thư mục ảnh), NovelReel dựng video từ **chính các khung truyện**. Không vẽ gì thêm nên không cần nguồn vẽ tranh.
+
+1. Trang được tách thành khung theo đúng chiều đọc: phải sang trái, trái sang phải, hoặc trên xuống với webtoon. Trang không có rãnh thì giữ nguyên và cuộn chậm.
+2. AI xem từng trang, ghi lại ai làm gì, nói gì trong mỗi khung, dịch lời thoại nếu cần, và bỏ qua quảng cáo, trang ghi công.
+3. AI viết lời kể và chọn khung để chiếu. Bạn sửa được cả hai ở từng cảnh.
+4. Khung cao thì cuộn dọc, khung dẹt thì lia ngang, còn lại phóng chậm trên nền mờ, kèm giọng, phụ đề và nhạc.
+
+**Đầy đủ** kể lại lần lượt từng khung, **review kĩ** có thêm nhận xét, **review nhanh** chỉ giữ mạch chính. Mỗi thư mục trong file CBZ, ZIP là một chương. AI đọc truyện phải xem được ảnh. File CBR cần đổi sang CBZ trước.
+
+```bash
+python -m novelreel make manga.cbz --mode deep
+python -m novelreel make webtoon.pdf --manga --direction down --vertical
+```
+
+NovelReel không tải truyện từ trang web. Chiếu nhiều khung truyện dễ bị khiếu nại bản quyền kể cả khi là review, nên hãy dùng truyện bạn có quyền dùng.
 
 ## Cách hoạt động
 
@@ -161,6 +179,7 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | Nhạc và âm thanh tự tạo | Đã đo âm lượng, chưa đánh giá bằng tai |
 | Giọng Google và VieNeu | Mới thử với máy chủ giả |
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |
+| Truyện tranh | Chạy thật bằng Claude với hai tập webcomic mở Pepper&Carrot (16 trang, 64 khung, đọc trái sang phải): nhận đúng khung, người nói và trang ghi công; video review kĩ gần 4 phút làm hết 11 phút, quá nửa là chờ giọng miễn phí và dựng hình. Manga đọc phải sang trái, webtoon, trang đen trắng và PDF truyện tranh: mới qua test tự động hoặc chưa thử với truyện thật |
 | Giọng đọc, phụ đề, dựng video | Chạy thật trên Windows với giọng Edge: video 254 giây có chiều sâu và hiệu ứng dựng trong 209 giây, máy i5-1135G7 4 nhân, trong lúc máy còn chạy việc khác |
 | Giao diện web | Đã bấm thử trong Edge |
 | Agnes, fal, Gemini, OpenAI, máy chủ vẽ riêng | **Mới thử với máy chủ giả.** Yêu cầu viết theo tài liệu của từng dịch vụ |
@@ -186,6 +205,7 @@ uv run python -m pytest
 | --- | --- |
 | [book.py](novelreel/book.py) | Đọc file truyện, chương và tranh có sẵn |
 | [story.py](novelreel/story.py) | Hồ sơ nhân vật, kịch bản, chia cảnh |
+| [comic.py](novelreel/comic.py) | Trang truyện tranh, tách khung, đọc khung |
 | [images.py](novelreel/images.py) | Tranh mẫu, lời nhắc và nguồn vẽ tranh |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Giọng, phụ đề, video |
 | [sound.py](novelreel/sound.py) | Nhạc và âm thanh nền tự tạo |

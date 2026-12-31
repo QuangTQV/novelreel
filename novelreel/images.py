@@ -186,7 +186,7 @@ def most() -> int:
 
 def cost(data: dict) -> dict:
     """Số tranh còn phải vẽ và tiền ước tính (chỉ fal có bảng giá rõ: FLUX.2 tính 0,011 USD mỗi megapixel kể cả tranh mẫu, FLUX 3 Klein 0,011 USD mỗi tranh)."""
-    left = [s for s in data["scenes"] if not s["picture"] and not s["original"]]
+    left = [] if data.get("manga") else [s for s in data["scenes"] if not s["picture"] and not s["original"]]
     usd = None
     if source() == "fal" and config.get("FAL_MODEL", FAL) == FAL:
         usd = round(sum(0.011 * (1.33 + len(references(data, s)[0])) for s in left), 2)
@@ -445,7 +445,7 @@ cover: tranh hợp làm ảnh bìa tới đâu: có nhân vật rõ mặt, cảm
 
 def aim(key: str) -> None:
     """Hỏi AI mặt nhân vật nằm đâu và tranh nào hợp làm bìa. Mỗi tranh chỉ hỏi một lần; AI lỗi thì dựng theo cách đoán."""
-    if config.get("PICTURE_CHECK", "1") == "0":
+    if config.get("PICTURE_CHECK", "1") == "0" or project.load(key).get("manga"):
         return
     waiting: dict[str, Path] = {}
     for scene in project.load(key)["scenes"]:

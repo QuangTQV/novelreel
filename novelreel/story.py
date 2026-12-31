@@ -70,6 +70,11 @@ def parts(chapters: list[dict], size: int = READ) -> list[str]:
     return out
 
 
+def texts_of(key: str) -> list[str]:
+    """Các phần đưa AI đọc. Truyện tranh chia nhỏ hơn vì mỗi dòng là một khung cần được kể."""
+    return parts(project.chapters(key), 12000 if project.load(key).get("manga") else READ)
+
+
 def _same(name: str) -> str:
     return " ".join(str(name).lower().split())
 
@@ -161,7 +166,7 @@ def look_at(person: dict, chapter: int) -> str:
 
 def read(key: str) -> None:
     """Đọc lần lượt từng phần, tóm tắt và bổ sung hồ sơ. Phần đã đọc được lưu lại."""
-    texts = parts(project.chapters(key))
+    texts = texts_of(key)
     for n, text in enumerate(texts):
         data = project.load(key)
         if str(n) in data["summaries"]:
@@ -496,9 +501,11 @@ def write(key: str) -> None:
     """Review nhanh hoặc kĩ. Bài dài được viết theo từng đoạn, mỗi đoạn bám nguyên văn của một phần truyện."""
     data = project.load(key)
     total = len(data["summaries"])
-    words = round((data["minutes"] or default_minutes(data["mode"], total)) * 190)
-    count = 1 if data["mode"] == "quick" else min(max(1, round(words / SECTION)), max(1, total))
-    texts = parts(project.chapters(key))
+    manga = data.get("manga")
+    whole = manga and data["mode"] == "full"
+    words = comic.words(data) if whole else round((data["minutes"] or default_minutes(data["mode"], total)) * 190)
+    count = total if whole else 1 if data["mode"] == "quick" else min(max(1, round(words / SECTION)), max(1, total))
+    texts = texts_of(key)
     story_line = outline(key)
     extra = "\n" + SPOIL.get(data.get("spoil"), SPOIL["all"])
     if data.get("opinion"):
@@ -508,15 +515,15 @@ def write(key: str) -> None:
         data = project.load(key)
         first, last = n * total // count, (n + 1) * total // count
         lines, places = evidence(data, texts, first, last)
-        events = "\n".join(f"- {'(không thể bỏ) ' if e['weight'] == 3 else ''}{e['what']}" for e in data.get("events", []) if first <= e["part"] < last and (data["mode"] == "deep" or e["weight"] == 3))
-        goal = round(words / count)
+        events = "\n".join(f"- {'(không thể bỏ) ' if e['weight'] == 3 else ''}{e['what']}" for e in data.get("events", []) if first <= e["part"] < last and (data["mode"] != "quick" or e["weight"] == 3))
+        goal = max(40, 10 * sum("{K" in line for _, line in lines)) if whole else round(words / count)
         pictures = max(3, round(goal / 190 * 60 / seconds()))
 
         def check(reply):
             size = sum(length(s["voice"]) for s in reply["scenes"])
             if not goal * 0.6 <= size <= goal * 1.5:
                 raise ValueError(f"lời bình dài {size} chữ, cần khoảng {goal} chữ")
-            if any(not str(s.get("image") or "").strip() for s in reply["scenes"]):
+            if not manga and any(not str(s.get("image") or "").strip() for s in reply["scenes"]):
                 raise ValueError("có cảnh thiếu image")
             if sum(1 <= _number(s.get("from"), 0, 10 ** 9) <= len(lines) for s in reply["scenes"]) < len(reply["scenes"]) * 0.8:
                 raise ValueError(f"mỗi cảnh cần from, to là số dòng tư liệu, từ 1 đến {len(lines)}")
@@ -524,11 +531,13 @@ def write(key: str) -> None:
         spoken = " ".join(s["voice"] for s in data["scenes"])[-900:]
         where = "" if count == 1 else f"Đây là đoạn {n + 1}/{count} của video. " + ("Mở đầu thật cuốn. " if not n else "Viết tiếp liền mạch, không giới thiệu lại. ") + \
             ("Kết bài bằng nhận định chung và một câu hỏi cho người xem." if n == count - 1 else "Chưa kết bài.")
-        reply = ask(WRITING[data["mode"]] + "\n" + SCRIPT.format(language=data["language"]) + extra,
+        telling, form = (comic.TELLING, comic.SCRIPT) if manga else (WRITING, SCRIPT)
+        reply = ask(telling[data["mode"]] + "\n" + form.format(language=data["language"]) + extra,
                     f"{bible(data)}\n\nMạch toàn truyện:\n{story_line}\n\nSự kiện chính của đoạn này:\n{events or '(tự chọn)'}\n\n{where}\nLời bình ngay trước: {spoken or '(chưa có)'}\n\n"
                     f"Viết khoảng {goal} chữ, chia khoảng {pictures} cảnh.\n\n<truyen>\n{numbered(lines)}\n</truyen>", check)
 
         def change(p):
+            used = {x for s in p["scenes"] for x in s.get("panels", [])}
             for raw in reply["scenes"]:
                 if not re.search(r"\w", str(raw["voice"])):
                     continue
@@ -536,6 +545,9 @@ def write(key: str) -> None:
                 b = min(_number(raw.get("to"), a, len(lines)), a + 29)
                 made = scene(p, raw, str(raw["voice"]), at=lines[a - 1][0])
                 made["cite"] = [*places[a - 1], *places[b - 1]]  # phần, dòng đầu, phần, dòng cuối trong nguyên văn
+                if manga:
+                    made.update(image="", original=0, effect="", panels=comic.pick(p, raw, [line for _, line in lines[a - 1:b]], used))
+                    used.update(made["panels"])
                 p["scenes"].append(made)
             p["cut"] = n + 1
 
@@ -561,7 +573,7 @@ def cited(texts: list[str], cite: list[int], around: int = 3) -> str:
 
 def verify(key: str) -> None:
     """Đối chiếu từng cảnh review với nguyên văn. Lỗi có trích dẫn thật thì sửa luôn, còn lại chỉ đánh dấu cho người dùng xem."""
-    texts, story_line = parts(project.chapters(key)), outline(key)
+    texts, story_line = texts_of(key), outline(key)
     plain = lambda t: re.sub(r"\W+", "", t).lower()
     while True:
         data = project.load(key)
@@ -604,6 +616,10 @@ def missed(data: dict) -> list[str]:
 
 def prepare(key: str) -> None:
     """Đọc truyện và xem tranh."""
+    if project.load(key).get("manga"):
+        comic.prepare(key)
+        read(key)
+        return
     read(key)
     look(key)
 
@@ -612,7 +628,7 @@ def script(key: str) -> None:
     prepare(key)
     data = project.load(key)
     if not data.get("scripted"):
-        if data["mode"] == "full":
+        if data["mode"] == "full" and not data.get("manga"):
             cut(key)
         else:
             write(key)
@@ -702,8 +718,17 @@ def rewrite(key: str, number: int, request: str) -> dict:
         raise ValueError("Không có cảnh này")
     now = data["scenes"][at]
     around = "\n".join(s["voice"][:400] for s in data["scenes"][max(0, at - 2):at + 3])
+    if data.get("manga"):
+        seen = "\n".join(comic.line_of(p) for p in data["panels"] if p["id"] in now.get("panels", []))
+        reply = ask(f'Bạn sửa lời đọc một cảnh trong video kể truyện tranh theo yêu cầu, không bịa tình tiết. Viết bằng {data["language"]}. Trả về JSON {{"voice": "lời đọc"}}.',
+                    f"{bible(data)}\n\nLời đọc quanh cảnh này:\n{around}\n\nKhung truyện đang chiếu:\n{seen}\n\nLời cần sửa: {now['voice']}\n\nYêu cầu: {request.strip()[:1000] or 'cuốn hút hơn'}",
+                    lambda d: d["voice"].strip() or _bad("thiếu voice"))
+        return {"voice": str(reply["voice"]).strip(), "image": "", "people": now["people"], "place": now["place"]}
     reply = ask(REWRITING.format(language=data["language"]),
                 f"{bible(data)}\n\nLời đọc quanh cảnh này:\n{around}\n\nCảnh cần sửa:\n{json.dumps({k: now[k] for k in ('voice', 'image', 'people', 'place')}, ensure_ascii=False)}\n\n"
                 f"Yêu cầu: {request.strip()[:1000] or 'làm tranh rõ ràng, sinh động hơn'}", lambda d: d["image"].strip() and d["voice"].strip() or _bad("thiếu voice hoặc image"))
     clean = scene({**data, "scenes": []}, reply, str(reply["voice"]))
     return {k: clean[k] for k in ("voice", "image", "people", "place")}
+
+
+from . import comic  # noqa: E402  (comic dùng lại các hàm ở trên)

@@ -2,7 +2,7 @@
 
 **English** | [Tiếng Việt](README.vi.md)
 
-**Turn light novels and web novels into narrated, illustrated videos.**
+**Turn light novels, web novels and manga into narrated videos.**
 
 [![Test](https://github.com/QuangTQV/novelreel/actions/workflows/test.yml/badge.svg)](https://github.com/QuangTQV/novelreel/actions/workflows/test.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
@@ -23,6 +23,24 @@ NovelReel reads your novel, builds a character sheet, splits the story into scen
 | **Quick review** (`quick`) | The main thread and the best twists | About 2.5 minutes |
 
 In full mode the AI only decides where scenes begin and end. The narration is cut from your file by code, so no sentence is dropped or rewritten.
+
+## Manga, webtoons and comics
+
+Choose a CBZ, ZIP, PDF or EPUB (or a folder, from the command line) and NovelReel makes the video from **the comic's own panels**. Nothing is drawn, so no image service is needed.
+
+1. Pages are cut into panels in reading order: right to left, left to right, or top to bottom for webtoons. Pages without gutters are kept whole and scrolled.
+2. The AI looks at every page, records who does and says what in each panel, translates the dialogue if needed, and skips ads and credit pages.
+3. It writes the narration and picks the panels to show. You can change both for every scene.
+4. Tall panels scroll, wide panels pan and the rest zoom slowly over a blurred background, with voice, subtitles and music.
+
+**Full** retells the story panel by panel, **in-depth review** adds commentary and **quick review** keeps the main thread. Each folder inside a CBZ or ZIP becomes a chapter. The reading AI must accept pictures. CBR files need converting to CBZ first.
+
+```bash
+python -m novelreel make manga.cbz --mode deep
+python -m novelreel make webtoon.pdf --manga --direction down --vertical
+```
+
+NovelReel does not download comics from websites. Showing many panels can lead to copyright claims even in a review, so use comics you have the right to use.
 
 ## How it works
 
@@ -167,6 +185,7 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Colab notebook | Automated tests only |
 | Generated music and ambience | Levels measured, not judged by ear |
 | Google and VieNeu voices | Tested with a fake server only |
+| Manga | Run with Claude on two episodes of the open webcomic Pepper&Carrot (16 pages, 64 panels, left to right): panels, speakers and credit pages were read correctly, and an in-depth review of just under 4 minutes took 11 minutes, more than half of it waiting for the free voice and rendering. Right-to-left manga, webtoons, black-and-white pages and PDF comics: automated tests or not yet run on real books |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |
 | Web interface | Clicked through in Edge |
 | Agnes, fal, Gemini, OpenAI, local image servers | **Only tested against a fake server.** Requests follow each service's documentation |
@@ -192,6 +211,7 @@ uv run python -m pytest
 | --- | --- |
 | [book.py](novelreel/book.py) | Reads novel files, chapters and embedded art |
 | [story.py](novelreel/story.py) | Character sheet, scripts and scenes |
+| [comic.py](novelreel/comic.py) | Manga pages, panels and what happens in them |
 | [images.py](novelreel/images.py) | Reference pictures, prompts and image services |
 | [tts.py](novelreel/tts.py), [render.py](novelreel/render.py) | Voice, subtitles and video |
 | [sound.py](novelreel/sound.py) | Generated music and ambience |

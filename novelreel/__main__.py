@@ -30,6 +30,8 @@ def main() -> int:
     make.add_argument("--title", default="")
     make.add_argument("--notes", default="")
     make.add_argument("--voice", default="")
+    make.add_argument("--manga", action="store_true", help="truyện tranh trong file PDF, EPUB; CBZ, ZIP và thư mục ảnh thì tự nhận")
+    make.add_argument("--direction", choices=("rtl", "ltr", "down"), default="rtl", help="chiều đọc truyện tranh: manga rtl, comic ltr, webtoon down")
     make.add_argument("--no-draw", action="store_true", help="không vẽ, chỉ dùng tranh gốc")
     again = commands.add_parser("resume", help="làm tiếp một dự án dở")
     again.add_argument("key")
@@ -54,7 +56,7 @@ def main() -> int:
     try:
         if args.command == "make":
             key = project.create(args.book, args.title, args.mode, "tall" if args.vertical else "wide", args.language, args.translate, args.minutes, args.first,
-                                 args.last, args.notes, args.voice)
+                                 args.last, args.notes, args.voice, manga=args.manga, direction=args.direction)
             for path in sorted(args.art.iterdir()) if args.art else []:
                 if path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     project.add_art(key, path.read_bytes(), path.name)
@@ -63,7 +65,9 @@ def main() -> int:
             key = args.key
             project.folder(key)
         story.script(key)
-        if args.no_draw:
+        if project.load(key).get("manga"):
+            pass  # dùng khung truyện có sẵn
+        elif args.no_draw:
             story.reuse(key)
         else:
             images.draw(key)

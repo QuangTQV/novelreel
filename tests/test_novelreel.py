@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from novelreel import book, colab, config, depth, effects, images, llm, project, remote, render, settings, stop, story, tts, web, worker
+from novelreel import book, colab, comic, config, depth, effects, images, llm, project, remote, render, settings, stop, story, tts, web, worker
 
 TEXT = """Chương 1: Cơn mưa
 Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
@@ -55,7 +55,7 @@ def fake_ai(monkeypatch, **answers):
     asked = []
 
     def complete(system, user, pictures=()):
-        kind = next(k for k, mark in (("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
+        kind = next(k for k, mark in (("panels", "đọc truyện tranh để chuẩn bị"), ("telling", "Người xem đang nhìn thấy khung truyện"), ("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"), ("feeling", "không khí nhạc nền"), ("inspecting", "kiểm tra tranh minh họa"), ("aiming", "chọn góc máy"), ("checking", "đối chiếu lời bình"), ("shortening", "rút gọn các bản tóm tắt"),
                                       ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
         asked.append((kind, system, user, list(pictures)))
         reply = answers.get(kind, {"feeling": {"moods": {}}, "inspecting": {"bad": []}, "aiming": {"pictures": []}}.get(kind)) or answers[kind]
@@ -999,3 +999,124 @@ def test_bad_pictures_are_drawn_again_once_then_reported(tmp_path, monkeypatch):
     assert images.draw(key) == 0
     assert len(api.calls) == count + 1 and "exactly one Lan" in api.calls[-1][2]["json"]["prompt"]
     assert ["Hai Lan" in s["error"] for s in project.load(key)["scenes"]] == [True] + [False] * (count - 1)
+
+
+# --- truyện tranh ---
+
+def comic_page(boxes, size=(600, 900), paper="white") -> bytes:
+    picture = Image.new("RGB", size, paper)
+    for n, box in enumerate(boxes):
+        picture.paste(("navy", "darkred", "darkgreen", "purple")[n % 4], box)
+    out = io.BytesIO()
+    picture.save(out, "PNG")
+    return out.getvalue()
+
+
+GRID = [(20, 20, 290, 440), (310, 20, 580, 440), (20, 460, 580, 880)]
+
+
+def manga(tmp_path, **more) -> str:
+    path = tmp_path / "Truyện.cbz"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Tập 1/Chương 10/1.png", comic_page(GRID))
+        z.writestr("Tập 1/Chương 2/10.png", comic_page(GRID))
+        z.writestr("Tập 1/Chương 2/9.png", comic_page([(20, 20, 580, 880)]))
+        z.writestr("__MACOSX/x.png", comic_page(GRID))
+        z.writestr("../../evil.png", b"not a picture")
+    return project.create(path, **more)
+
+
+def seen(user):
+    ids = re.findall(r"\d+", user.rsplit("Các khung cần đọc:", 1)[1])
+    return {"panels": [{"n": int(n), "see": f"Lan làm việc {n}", "say": "Lan: đi thôi!", "skip": n == "2", "cover": int(n)} for n in ids], "people": [{"name": "Lan", "look": "girl"}]}
+
+
+def told(user):
+    lines = re.findall(r"^\[(\d+)\] \{K(\d+)\}", user, re.M)
+    goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
+    return {"scenes": [{"voice": " ".join(["lời"] * (goal // len(lines) + 1)) + ".", "from": int(n), "to": int(n), "panels": [int(k), 2, 999]} for n, k in lines]}
+
+
+def test_panels_follow_the_reading_direction():
+    picture = Image.open(io.BytesIO(comic_page(GRID)))
+    right, left = comic.boxes(picture, True), comic.boxes(picture, False)
+    assert len(right) == len(left) == 3 and right[0][0] > 300 and left[0][0] < 100 and right[2][1] > 400
+    assert len(comic.boxes(Image.open(io.BytesIO(comic_page(GRID, paper="black"))).convert("RGB"), True)) >= 1
+    strip = Image.effect_noise((400, 4000), 80).convert("RGB")  # webtoon liền mạch
+    cut = comic.boxes(strip)
+    assert len(cut) > 3 and all(b[3] - b[1] <= 400 * comic.LONG for b in cut) and cut[0][1] == 0 and cut[-1][3] == 4000
+    assert all(a[3] == b[1] for a, b in zip(cut, cut[1:]))
+
+
+def test_comic_chapters_come_from_folders_in_natural_order(tmp_path):
+    key = manga(tmp_path, mode="deep")
+    data = project.load(key)
+    assert data["chapters"] == ["Chương 2", "Chương 10"] and data["manga"] and data["last"] == 2
+    assert [len(c["pages"]) for c in project.chapters(key)] == [2, 1]
+    assert sorted(p.name for p in (project.folder(key) / "pages").iterdir()) == ["0001.jpg", "0002.jpg", "0003.jpg"]
+    comic.split(key)
+    comic.split(key)  # chạy lại không tách trùng
+    assert [p["chapter"] for p in project.load(key)["panels"]] == [1, 1, 1, 1, 2, 2, 2]
+    assert project.load(manga(tmp_path, mode="full"))["last"] == 1
+
+
+def test_bad_comic_files_are_explained_and_leave_nothing(tmp_path):
+    before = len(list(project.home().iterdir()))
+    for name, content in (("a.cbz", b"xx"), ("b.cbr", b"Rar!")):
+        path = tmp_path / name
+        path.write_bytes(content)
+        with pytest.raises(ValueError):
+            project.create(path, manga=True)
+    with zipfile.ZipFile(tmp_path / "c.zip", "w") as z:
+        z.writestr("a.txt", "x")
+    with pytest.raises(ValueError, match="Không thấy trang"):
+        project.create(tmp_path / "c.zip")
+    assert len(list(project.home().iterdir())) == before
+
+
+@pytest.mark.parametrize("mode", ["full", "quick"])
+def test_comic_becomes_a_video_from_its_own_panels(tmp_path, monkeypatch, mode):
+    asked = fake_ai(monkeypatch, panels=seen, telling=told, reading={"summary": "Lan đi.", "people": [], "places": []}, checking={"problems": []})
+    monkeypatch.setattr(images, "draw", lambda *a: pytest.fail("không được vẽ"))
+    silent_voice(monkeypatch, 1.7)
+    monkeypatch.setattr(project, "SIZES", {"wide": (320, 180), "tall": (180, 320)})
+    key = manga(tmp_path, mode=mode, last=2)
+    web.everything(key)
+    data = project.load(key)
+    used = [n for s in data["scenes"] for n in s["panels"]]
+    assert used and 2 not in used and 999 not in used and len(used) == len(set(used))  # bỏ khung quảng cáo, khung không có thật, không lặp
+    assert "{K2}" not in project.chapters(key)[0]["text"] and "{K3}" in project.chapters(key)[0]["text"]
+    if mode == "full":
+        assert sorted(used) == [1, 3, 4, 5, 6, 7]
+    folder = project.folder(key)
+    assert (folder / "video.mp4").stat().st_size > 1000 and (folder / "thumbnail.jpg").exists()
+    assert "Hình ảnh thuộc về tác giả" in (folder / "description.txt").read_text(encoding="utf-8")
+    assert len([a for a in asked if a[0] == "panels"]) == 1 and len(next(a for a in asked if a[0] == "panels")[3]) == 3  # ba trang trong một lượt
+    comic.read(key)
+    assert len([a for a in asked if a[0] == "panels"]) == 1  # đọc rồi thì thôi
+    assert images.cost(data)["left"] == 0
+    with pytest.raises(ValueError):
+        web.start(key, "draw")
+    web.save_scene(key, {"id": data["scenes"][0]["id"], "panels": [3, 1, 999]})
+    assert project.load(key)["scenes"][0]["panels"] == [3, 1] and web.view(key)["pages"] == 3
+    with pytest.raises(ValueError):
+        web.save_scene(key, {"id": data["scenes"][0]["id"], "panels": [999]})
+    web.save(key, {"direction": "ltr"})
+    assert project.load(key)["panels"] == [] and project.load(key)["scenes"] == []
+
+
+@pytest.mark.parametrize("shape,move", [((300, 1200), "down"), ((1600, 300), "side"), ((1000, 700), "zoom")])
+def test_panel_motion_shows_both_ends(tmp_path, shape, move):
+    picture = Image.new("RGB", shape, "white")
+    long = shape[1] > shape[0]
+    picture.paste("red", (0, 0, shape[0], 40) if long else (0, 0, 40, shape[1]))
+    picture.paste("blue", (0, shape[1] - 40, *shape) if long else (shape[0] - 40, 0, *shape))
+    path = tmp_path / "p.png"
+    picture.save(path)
+    panel = render.Panel(path, (640, 360), 0, 6, 0, right_to_left=False)
+    panel.prepare()
+    assert panel.move == move
+    red = lambda f: ((f[..., 0] > 200) & (f[..., 1] < 60)).sum()
+    blue = lambda f: ((f[..., 2] > 200) & (f[..., 1] < 60)).sum()
+    first, last = panel.frame(0), panel.frame(6 + render.FADE)
+    assert red(first) > 100 and blue(last) > 100 and first.shape == (360, 640, 3)

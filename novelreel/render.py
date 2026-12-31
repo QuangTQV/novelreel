@@ -17,7 +17,7 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from . import config, depth, effects, images, project, stop, story, tts
+from . import comic, config, depth, effects, images, project, stop, story, tts
 from . import sound as soundscape
 
 log = logging.getLogger("novelreel.render")
@@ -131,7 +131,8 @@ def srt(lines: list) -> str:
     return "\n".join(f"{n}\n{_clock(a)} --> {_clock(b)}\n{text}\n" for n, (text, a, b) in enumerate(lines, 1))
 
 
-def ass(lines: list, titles: list, size: tuple[int, int]) -> str:
+def ass(lines: list, titles: list, size: tuple[int, int], boxed: bool = False) -> str:
+    """boxed: nền tối sau phụ đề, để đọc được khi đè lên bóng thoại của truyện tranh."""
     width, height = size
     tall = height > width
     face, letter = config.get("SUBTITLE_FONT", "Segoe UI" if os.name == "nt" else "Noto Sans"), round(min(size) * (0.058 if tall else 0.052))
@@ -143,7 +144,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Line,{face},{letter},&H00FFFFFF,&H00FFFFFF,&H00141414,&H80000000,-1,0,0,0,100,100,0,0,1,3.5,1.5,2,{width // 12},{width // 12},{round(height * (0.17 if tall else 0.055))},1
+Style: Line,{face},{letter},&H00FFFFFF,&H00FFFFFF,{'&H38141414' if boxed else '&H00141414'},&H80000000,-1,0,0,0,100,100,0,0,{'3,9,0' if boxed else '1,3.5,1.5'},2,{width // 12},{width // 12},{round(height * (0.17 if tall else 0.055))},1
 Style: Title,{face},{round(letter * 1.35)},&H00FFFFFF,&H00FFFFFF,&H00141414,&H80000000,-1,0,0,0,100,100,1,0,1,4,2,5,{width // 10},{width // 10},0,1
 
 [Events]
@@ -225,6 +226,48 @@ class Shot:
             image = cv2.remap(picture, columns * np.float32(ratio) + np.float32(x) + (near - np.float32(0.5)) * np.float32(sway), rows * np.float32(ratio) + np.float32(y),
                               cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
         return effects.add(image, self.effect, now)
+
+
+class Panel:
+    """Một khung truyện tranh trên nền mờ: khung cao thì cuộn dọc, khung dẹt thì lia ngang, còn lại phóng chậm."""
+
+    def __init__(self, path: Path, size: tuple[int, int], start: float, end: float, number: int, right_to_left: bool = True):
+        self.path, self.size, self.start, self.end, self.number, self.right_to_left, self.ready = path, size, start, end, number, right_to_left, None
+
+    def prepare(self) -> None:
+        width, height = self.size
+        with Image.open(self.path) as opened:
+            picture = opened.convert("RGB")
+        back = ImageOps.fit(picture, (width // 8, height // 8)).filter(ImageFilter.GaussianBlur(6)).resize(self.size, Image.BICUBIC)
+        self.back = np.asarray(ImageEnhance.Brightness(back).enhance(0.4))
+        wide, tall = picture.size
+        scale, room = min(width * 0.94 / wide, height * 0.92 / tall, 3), (self.end - self.start + FADE) * 0.2  # quãng lia tối đa, để mắt kịp nhìn
+        self.move = "zoom"
+        if wide * scale < width * 0.5:
+            bigger = min(width * (0.56 if width > height else 0.94) / wide, height * (0.96 + room) / tall, 3)
+            if tall * bigger > height * 1.04:
+                self.move, scale = "down", bigger
+        elif tall * scale < height * 0.5:
+            bigger = min(height * 0.62 / tall, width * (0.96 + room) / wide, 3)
+            if wide * bigger > width * 1.04:
+                self.move, scale = "side", bigger
+        self.ready = np.asarray(picture.resize((max(1, round(wide * scale)), max(1, round(tall * scale))), Image.LANCZOS))
+
+    def frame(self, now: float) -> np.ndarray:
+        (width, height), (tall, wide) = self.size, self.ready.shape[:2]
+        progress = min(1, max(0, (now - self.start) / (self.end - self.start + FADE)))
+        progress = progress * progress * (3 - 2 * progress)
+        zoom, x, y = 1.0, (width - wide) / 2, (height - tall) / 2
+        if self.move == "zoom":
+            zoom = 1 + 0.06 * (progress if self.number % 2 == 0 else 1 - progress)
+            x, y = (width - wide * zoom) / 2, (height - tall * zoom) / 2
+        elif self.move == "down":
+            y = height * 0.02 + progress * (height * 0.96 - tall)
+        else:
+            along = 1 - progress if self.right_to_left else progress
+            x = width * 0.02 + along * (width * 0.96 - wide)
+        # Tọa độ là số thực nên chuyển động mượt, không rung từng điểm ảnh.
+        return cv2.warpAffine(self.ready, np.float64([[zoom, 0, x], [0, zoom, y]]), self.size, dst=self.back.copy(), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_TRANSPARENT)
 
 
 @lru_cache(maxsize=2)
@@ -310,13 +353,18 @@ def about(key: str, data: dict, plan: list[dict]) -> str:
         if chapter and chapter != last:
             marks.append(f"{_clock(item['start'], '.')[:8]} {titles.get(chapter, '')}")
             last = chapter
-    return "\n".join([data["title"], "", f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
+    return "\n".join([data["title"], "", f"{comic.MODES[data['mode']]}. Lời kể và giọng đọc có dùng AI. Hình ảnh thuộc về tác giả và đơn vị phát hành." if data.get("manga") else f"{project.MODES[data['mode']]}. Tranh minh họa và giọng đọc có dùng AI.", *(["", *marks] if len(marks) > 2 else [])]) + "\n"
 
 
 def thumbnail(data: dict, picture: Path, out: Path) -> None:
     size = (1280, 720) if data["shape"] == "wide" else (720, 1280)
     with Image.open(picture) as opened:
-        image = ImageOps.fit(opened.convert("RGB"), size, Image.LANCZOS, centering=(0.5, 0.3))
+        picture = opened.convert("RGB")
+    image = ImageOps.fit(picture, size, Image.LANCZOS, centering=(0.5, 0.3))
+    if data.get("manga") and picture.width / picture.height < 0.7 * size[0] / size[1]:  # khung cao: giữ trọn trên nền mờ
+        image = ImageEnhance.Brightness(image.filter(ImageFilter.GaussianBlur(24))).enhance(0.5)
+        front = ImageOps.contain(picture, (size[0], round(size[1] * 0.98)), Image.LANCZOS)
+        image.paste(front, ((size[0] - front.width) // 2, 0))
     shade = Image.new("L", (1, size[1]))
     shade.putdata([round(max(0, y / size[1] - 0.45) * 2 * 200) for y in range(size[1])])
     image.paste("black", mask=shade.resize(size).point(lambda v: min(v, 200)))
@@ -356,14 +404,23 @@ def render(key: str) -> Path:
     plan, total = timeline(key, data)
     first = next(p for p in pictures if p)
     shots: list[Shot] = []
-    for item, picture in zip(plan, pictures):
+    for item in plan if data.get("manga") else []:
+        found = [p for p in (comic.path_of(key, data, n) for n in item["scene"].get("panels", [])) if p] or [shots[-1].path if shots else first]
+        found = found[:max(1, int(item["length"] / 1.6))]  # không lướt nhanh tới mức không kịp nhìn
+        for n, picture in enumerate(found):
+            start, end = (item["start"] + item["length"] * (n + i) / len(found) for i in (0, 1))
+            if shots and shots[-1].path == picture:
+                shots[-1].end = end
+            else:
+                shots.append(Panel(picture, size, start, end, len(shots), data["direction"] == "rtl"))
+    for item, picture in zip([] if data.get("manga") else plan, pictures):
         picture = picture or (shots[-1].path if shots else first)  # cảnh thiếu tranh thì giữ tranh trước
         aim = item["scene"].get("aim") or {}
         if shots and shots[-1].path == picture:
             shots[-1].end = item["start"] + item["length"]
         else:
             shots.append(Shot(picture, size, item["start"], item["start"] + item["length"], len(shots), item["scene"].get("effect", ""), faces=aim["faces"] if aim.get("of") == picture.name else None))
-    shots = framings(shots)
+    shots = shots if data.get("manga") else framings(shots)
     lines, titles, named = [], [], {c["number"]: c["title"] for c in project.chapters(key)}
     room = 26 if data["shape"] == "tall" else 64
     room = room // 2 if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", data["scenes"][0]["voice"]) else room
@@ -376,7 +433,7 @@ def render(key: str) -> Path:
     work = base / "work"
     work.mkdir(exist_ok=True)
     (base / "video.srt").write_text(srt(lines), encoding="utf-8")
-    (work / "text.ass").write_text(ass(lines if config.get("SUBTITLES", "1") != "0" else [], titles, size), encoding="utf-8")
+    (work / "text.ass").write_text(ass(lines if config.get("SUBTITLES", "1") != "0" else [], titles, size, bool(data.get("manga"))), encoding="utf-8")
     (base / "description.txt").write_text(about(key, data, plan), encoding="utf-8")
 
     def sound(item):
@@ -427,7 +484,12 @@ def render(key: str) -> Path:
         raise RuntimeError("ffmpeg dựng video lỗi: " + (work / "ffmpeg.log").read_text(encoding="utf-8", errors="replace")[-300:])
     partial.replace(base / "video.mp4")
     best = max((n for n, p in enumerate(pictures) if p), key=lambda n: ((data["scenes"][n].get("aim") or {}).get("cover", 0), -n))
-    thumbnail(data, pictures[best], base / "thumbnail.jpg")
+    cover = pictures[best]
+    if data.get("manga"):
+        shown = {n for s in data["scenes"] for n in s.get("panels", [])}
+        ranked = sorted((p for p in data["panels"] if p["id"] in shown), key=lambda p: -p["cover"] - ((p["box"][2] - p["box"][0]) > (p["box"][3] - p["box"][1])))
+        cover = next((c for c in (comic.path_of(key, data, p["id"]) for p in ranked) if c), cover)
+    thumbnail(data, cover, base / "thumbnail.jpg")
     for leftover in work.iterdir():
         try:
             leftover.unlink()
