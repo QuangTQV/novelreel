@@ -68,6 +68,8 @@ def save(values: dict) -> None:
         value = str(value).strip()[:2000]
         if isinstance(kind, tuple) and value not in kind or kind == SWITCH and value not in ("", "0", "1"):
             raise ValueError(f"{label}: giá trị không đúng")
+        if kind == KEY and ("://" in value or any(c.isspace() or c in "{}\"" for c in value)):
+            raise ValueError(f"{label}: đây là đường link hoặc cả đoạn chữ, không phải khóa. Hãy chép đúng chuỗi khóa")
         if key == "SECONDS_PER_PICTURE" and value:
             try:
                 float(value.replace(",", "."))

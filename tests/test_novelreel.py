@@ -786,3 +786,9 @@ def test_home_page_never_blocks_saving(tmp_path):
     threading.Timer(0.15, held.close).start()
     project.edit(key, lambda p: p.update(notes="cuối"))
     assert project.load(key)["notes"] == "cuối"
+
+
+@pytest.mark.parametrize("value", ["https://www.kaggle.com/settings/api", '{"username": "a", "key": "b"}', "token của tôi"])
+def test_links_are_not_accepted_as_keys(value):
+    with pytest.raises(ValueError, match="không phải khóa"):
+        settings.save({"KAGGLE_API_TOKEN": value})
