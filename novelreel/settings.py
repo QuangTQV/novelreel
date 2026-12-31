@@ -1,0 +1,72 @@
+"""Trang Cài đặt: những biến trong .env sửa được trên web."""
+
+import os
+
+from . import config, llm
+
+KEY, TEXT, SWITCH = "key", "text", "switch"
+GROUPS = [
+    ("Vẽ tranh", [
+        ("IMAGE_SOURCE", "Nguồn vẽ tranh", ("", "agnes", "fal", "gemini", "openai"), "", "Để trống thì dùng nguồn đầu tiên có khóa. Cả video chỉ dùng một nguồn cho đều nét"),
+        ("AGNES_API_KEY", "Agnes: khóa", KEY, "", "Được quảng cáo là miễn phí. Lấy ở platform.agnes-ai.com"),
+        ("FAL_KEY", "fal.ai: khóa", KEY, "", "FLUX.2 klein, 0,011 USD mỗi megapixel, tính cả tranh mẫu: khoảng 0,03-0,05 USD một tranh"),
+        ("GEMINI_API_KEY", "Google Gemini: khóa", KEY, "", "Tạo ảnh cần tài khoản có trả phí"),
+        ("OPENAI_API_KEY", "OpenAI: khóa", KEY, "", "Cũng dùng cho dịch vụ khác có API ảnh kiểu OpenAI, khi đổi địa chỉ bên dưới"),
+        ("OPENAI_IMAGE_URL", "Địa chỉ API ảnh kiểu OpenAI", TEXT, "https://api.openai.com/v1", ""),
+        ("REFERENCES", "Số tranh mẫu mỗi cảnh", ("", "0", "1", "2", "3", "4"), "3", "Nhiều hơn thì giữ được nhiều nhân vật hơn, nhưng fal tính tiền từng tranh mẫu"),
+        ("SECONDS_PER_PICTURE", "Số giây mỗi tranh", TEXT, "9", "Từ 4 đến 60. Số lớn thì ít tranh và rẻ hơn"),
+        ("AGNES_IMAGE_MODEL", "Agnes: model", TEXT, "agnes-image-2.5-flash", ""),
+        ("FAL_MODEL", "fal.ai: model", TEXT, "fal-ai/flux-2/klein/9b", ""),
+        ("GEMINI_IMAGE_MODEL", "Gemini: model", TEXT, "gemini-nano-banana-3", ""),
+        ("OPENAI_IMAGE_MODEL", "OpenAI: model", TEXT, "gpt-image-2", ""),
+    ]),
+    ("AI đọc truyện và viết kịch bản", [
+        ("LLM_CHAIN", "Thứ tự nguồn", TEXT, "claude_cli,anthropic,local", "Ngăn cách bằng dấu phẩy. chat là dán tay sang ChatGPT, Claude, Gemini bản web"),
+        ("ANTHROPIC_API_KEY", "Anthropic: khóa", KEY, "", ""),
+        ("GEMINI_MODEL", "Gemini: model đọc chữ", TEXT, "", "Dùng chung khóa Gemini ở trên. Tên nguồn: gemini"),
+        ("OPENAI_MODEL", "OpenAI: model đọc chữ", TEXT, "", "Tên nguồn: openai"),
+        ("OPENROUTER_API_KEY", "OpenRouter: khóa", KEY, "", "Tên nguồn: openrouter"),
+        ("OPENROUTER_MODEL", "OpenRouter: model", TEXT, "", ""),
+        ("LOCAL_BASE_URL", "AI trên máy: địa chỉ", TEXT, "", "Ví dụ http://127.0.0.1:11434/v1 của Ollama. Tên nguồn: local"),
+        ("LOCAL_MODEL", "AI trên máy: model", TEXT, "", ""),
+    ]),
+    ("Giọng đọc và video", [
+        ("VOICE_ENGINE", "Nguồn giọng", ("", "edge", "openai", "elevenlabs"), "edge", "edge miễn phí nhưng không phải API chính thức"),
+        ("VOICE_SPEED", "Tốc độ đọc (%)", TEXT, "+0", "Ví dụ +10 hoặc -10. Chỉ cho edge"),
+        ("OPENAI_TTS_URL", "Địa chỉ giọng kiểu OpenAI", TEXT, "https://api.openai.com/v1", ""),
+        ("OPENAI_TTS_MODEL", "Model giọng OpenAI", TEXT, "gpt-4o-mini-tts", ""),
+        ("ELEVENLABS_API_KEY", "ElevenLabs: khóa", KEY, "", ""),
+        ("ELEVENLABS_VOICE_ID", "ElevenLabs: mã giọng", TEXT, "", ""),
+        ("SUBTITLES", "Gắn phụ đề vào hình", SWITCH, "1", "File .srt luôn được tạo"),
+        ("MUSIC", "Nhạc nền", SWITCH, "1", "Lấy ngẫu nhiên một file .mp3 trong assets/music"),
+        ("SUBTITLE_FONT", "Font phụ đề", TEXT, "Segoe UI", ""),
+    ]),
+]
+FIELDS = {f[0]: f for _, fields in GROUPS for f in fields}
+
+
+def current() -> list[dict]:
+    """Khóa chỉ báo có hay chưa, không bao giờ gửi nội dung."""
+    return [{"title": title, "fields": [{"key": key, "label": label, "kind": "choice" if isinstance(kind, tuple) else kind, "choices": list(kind) if isinstance(kind, tuple) else [],
+                                         "default": default, "help": note, "set": bool(os.environ.get(key)), "value": "" if kind == KEY else os.environ.get(key, "")}
+                                        for key, label, kind, default, note in fields]} for title, fields in GROUPS]
+
+
+def save(values: dict) -> None:
+    clean = {}
+    for key, value in values.items():
+        if key not in FIELDS:
+            raise ValueError(f"Không sửa được {key} ở đây")
+        _, label, kind, _, _ = FIELDS[key]
+        value = str(value).strip()[:2000]
+        if isinstance(kind, tuple) and value not in kind or kind == SWITCH and value not in ("", "0", "1"):
+            raise ValueError(f"{label}: giá trị không đúng")
+        if key == "SECONDS_PER_PICTURE" and value:
+            try:
+                float(value.replace(",", "."))
+            except ValueError:
+                raise ValueError(f"{label}: phải là số") from None
+        if key == "LLM_CHAIN" and (wrong := [n.strip() for n in value.split(",") if n.strip() and n.strip() not in llm.PROVIDERS]):
+            raise ValueError(f"Không có nguồn AI tên {', '.join(wrong)}")
+        clean[key] = value
+    config.save(clean)

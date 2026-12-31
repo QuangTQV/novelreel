@@ -1,0 +1,19 @@
+# docker compose up -d, rồi mở http://127.0.0.1:8777
+services:
+  novelreel:
+    build:
+      context: .
+      args:
+        AI_TOOLS: ${AI_TOOLS:-}
+    image: novelreel
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8777:8777" # chỉ mở cho máy này, vì NovelReel không có đăng nhập
+    volumes:
+      - data:/data
+      - ./assets/music:/app/assets/music:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+volumes:
+  data:

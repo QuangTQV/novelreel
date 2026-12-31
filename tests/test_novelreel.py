@@ -1,0 +1,497 @@
+import base64
+import io
+import json
+import re
+import threading
+import time
+import zipfile
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import httpx
+import pytest
+from PIL import Image
+
+from novelreel import book, config, images, llm, project, render, settings, stop, story, tts, web
+
+TEXT = """Chương 1: Cơn mưa
+Lan đứng dưới mái hiên. Trời mưa rất to! "Cậu có ô không?" Minh hỏi.
+Lan lắc đầu. Hai người cùng chạy qua cánh đồng.
+Chương 2: Ngôi đền
+Ngôi đền cổ hiện ra giữa rừng. Bên trong có ánh lửa. Lan nắm chặt tay Minh."""
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    for name in [*settings.FIELDS, "FONT"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(config, "ENV", tmp_path / ".env")
+    monkeypatch.setattr(images, "WAIT", 0)
+    monkeypatch.setattr(llm, "complete", lambda *a: pytest.fail("không được gọi AI thật"))
+    web.STATE.update(running=False, key="", message="", error="", done="")
+
+
+def jpeg(color="teal", size=(800, 1100)) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, "JPEG")
+    return out.getvalue()
+
+
+def novel(tmp_path, text=TEXT, name="Truyện thử.txt") -> Path:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def fake_ai(monkeypatch, **answers):
+    """Trả lời theo loại lời nhắc; ghi lại mọi lời nhắc đã gửi."""
+    asked = []
+
+    def complete(system, user, pictures=()):
+        kind = next(k for k, mark in (("seeing", "xem tranh minh họa gốc"), ("cutting", "chia nguyên văn"), ("translating", "dịch giả văn học"), ("rewriting", "sửa một cảnh"), ("choosing", "chọn tranh có sẵn"),
+                                      ("writing", "viết lời bình"), ("reading", "đọc tiểu thuyết")) if mark in system)
+        asked.append((kind, system, user, list(pictures)))
+        reply = answers[kind]
+        return json.dumps(reply(user) if callable(reply) else reply, ensure_ascii=False)
+
+    monkeypatch.setattr(llm, "complete", complete)
+    return asked
+
+
+READ = {"summary": "Lan và Minh tránh mưa rồi tìm thấy ngôi đền.", "people": [{"name": "Lan", "aliases": ["cô bé"], "look": "girl, black hair", "role": "nữ chính", "address": "tớ - cậu"},
+                                                                            {"name": "Minh", "look": "boy, brown hair"}], "places": [{"name": "Ngôi đền", "look": "old shrine"}]}
+
+
+def cutting(user):
+    last = max(int(n) for n in re.findall(r"^\[(\d+)\]", user, re.M))
+    ends = sorted({max(1, last // 2), last})
+    return {"scenes": [{"to": e, "image": f"Lan runs {e}", "people": ["cô bé", "Người lạ"], "place": "Ngôi đền", "original": 0} for e in ends]}
+
+
+def silent_voice(monkeypatch, seconds=1.0):
+    def speak(text, path, voice="", language=""):
+        render.ffmpeg("-f", "lavfi", "-i", f"sine=d={seconds}", "-f", "mp3", path)
+        path.with_suffix(".json").write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(tts, "speak", speak)
+
+
+# --- đọc file ---
+
+def test_text_is_split_by_chapter_names():
+    chapters = book.split(TEXT)
+    assert [c["title"] for c in chapters] == ["Chương 1: Cơn mưa", "Chương 2: Ngôi đền"]
+    assert chapters[1]["text"].startswith("Ngôi đền cổ")
+    assert [c["title"] for c in book.split("第一章 旅立ち\n少年は歩いた。\n第二章 森\n暗い森だった。")] == ["第一章 旅立ち", "第二章 森"]
+
+
+def test_table_of_contents_does_not_become_chapters():
+    chapters = book.split("Chương 1: A\nChương 2: B\n" + "Chương 1: A\nnội dung một\nChương 2: B\nnội dung hai")
+    assert [c["text"] for c in chapters] == ["nội dung một", "nội dung hai"]
+
+
+def test_long_text_without_chapters_is_cut_into_parts():
+    text = "\n".join(f"Đoạn {i} " + "chữ " * 100 for i in range(120))
+    chapters = book.split(text)
+    assert len(chapters) > 2 and "\n".join(c["text"] for c in chapters) == book.tidy(text)
+
+
+@pytest.mark.parametrize("text", [TEXT, "Một câu rất dài, " * 80 + "hết.", "「行くぞ！」彼は言った。雨が降る。" * 30, "…\n\n!!!", "Không dấu chấm"])
+def test_sentences_never_lose_a_character(text):
+    pieces = book.sentences(text)
+    assert "".join(book.sentences(text, short=0)) == text
+    assert "".join(pieces) == text and all(len(p) < 400 for p in pieces)
+
+
+def epub(tmp_path) -> Path:
+    path = tmp_path / "sach.epub"
+    long = "Nội dung chương. " * 60
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>')
+        z.writestr("OEBPS/c.opf", """<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Rừng Sương</dc:title></metadata><manifest>
+<item id="n" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/><item id="cover" href="i/cover.jpg" media-type="image/jpeg" properties="cover-image"/>
+<item id="p" href="page.xhtml"/><item id="a" href="t/a%20b.xhtml"/><item id="b" href="t/b.xhtml"/><item id="c" href="t/c.xhtml"/></manifest>
+<spine><itemref idref="p"/><itemref idref="a"/><itemref idref="b"/><itemref idref="c"/></spine></package>""")
+        z.writestr("OEBPS/nav.xhtml", '<html><a href="t/a%20b.xhtml">Khởi đầu</a><a class="x" href="t/c.xhtml#s">Kết &amp; mở</a></html>')
+        z.writestr("OEBPS/page.xhtml", "<html><body><p>Bản quyền</p></body></html>")
+        z.writestr("OEBPS/t/a b.xhtml", f'<html><head><title>bỏ</title></head><body><p><ruby>漢<rt>かん</rt></ruby>{long}</p><img src="../i/one.jpg"/></body></html>')
+        z.writestr("OEBPS/t/b.xhtml", f"<html><body><p>Tiếp nối. {long}</p></body></html>")
+        z.writestr("OEBPS/t/c.xhtml", f'<html><body><svg><image xlink:href="../i/tiny.jpg"/></svg><p>{long}</p></body></html>')
+        z.writestr("OEBPS/i/cover.jpg", jpeg("red"))
+        z.writestr("OEBPS/i/one.jpg", jpeg("blue"))
+        z.writestr("OEBPS/i/tiny.jpg", jpeg("blue", (60, 60)))
+    return path
+
+
+def test_epub_gives_chapters_title_and_art(tmp_path):
+    chapters, art, title = book.read(epub(tmp_path))
+    assert title == "Rừng Sương" and [c["title"] for c in chapters] == ["Khởi đầu", "Kết & mở"]
+    assert "Tiếp nối" in chapters[0]["text"] and chapters[0]["text"].startswith("漢Nội") and "bỏ" not in chapters[0]["text"]
+    assert len(art) == 2 and Image.open(io.BytesIO(art[0])).getpixel((5, 5))[0] > 200
+
+
+def test_broken_and_unknown_files_are_refused(tmp_path):
+    bad = tmp_path / "a.epub"
+    bad.write_bytes(b"khong phai zip")
+    for path in (bad, novel(tmp_path, name="a.exe"), novel(tmp_path, "", "b.txt")):
+        with pytest.raises(ValueError):
+            book.read(path)
+
+
+def test_docx_and_pdf(tmp_path):
+    path = tmp_path / "a.docx"
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", f"<w:document {w}><w:body>" + "".join(f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>" for t in ("Chương 1", "Xin chào.", "Chương 2", "Tạm biệt.")) + "</w:body></w:document>")
+        z.writestr("word/media/x.png", jpeg())
+    chapters, art, _ = book.read(path)
+    assert [c["text"] for c in chapters] == ["Xin chào.", "Tạm biệt."] and len(art) == 1
+
+
+# --- dự án ---
+
+def test_full_mode_starts_with_one_chapter_and_review_with_a_volume(tmp_path):
+    assert project.load(project.create(novel(tmp_path), mode="full"))["last"] == 1
+    assert project.load(project.create(novel(tmp_path), mode="quick"))["last"] == 2
+    many = [{"title": "", "text": "x" * 100_000}] * 50
+    assert project.default_last(many, 3, "deep") == 6
+
+
+def test_project_keys_cannot_leave_the_folder():
+    for key in ("..", "../../x", "a/b", "", "khongcogi"):
+        with pytest.raises(ValueError):
+            project.folder(key)
+
+
+# --- kịch bản ---
+
+def test_full_mode_reads_every_word(tmp_path, monkeypatch):
+    asked = fake_ai(monkeypatch, reading=READ, cutting=cutting)
+    key = project.create(novel(tmp_path), mode="full", last=2)
+    story.script(key)
+    data = project.load(key)
+    flat = lambda t: re.sub(r"\s+", "", t)
+    assert flat("".join(s["voice"] for s in data["scenes"])) == flat("".join(c["text"] for c in project.chapters(key)))
+    assert data["scenes"][0]["people"] == ["Lan"]  # biệt danh đổi về tên chính, người lạ bị bỏ
+    assert {s["chapter"] for s in data["scenes"]} == {1, 2}
+    before = len(asked)
+    story.script(key)
+    assert len(asked) == before  # chạy lại không hỏi AI nữa
+
+
+def test_wrong_cuts_are_asked_again(tmp_path, monkeypatch):
+    tries = []
+
+    def answer(user):
+        tries.append(user)
+        return {"scenes": [{"to": 1, "image": "x"}]} if len(tries) == 1 else cutting(user)
+
+    fake_ai(monkeypatch, reading=READ, cutting=answer)
+    story.script(project.create(novel(tmp_path), mode="full"))
+    assert "câu trả lời bị lỗi" in tries[1]
+
+
+def test_reading_continues_where_it_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(story, "READ", 100)
+    monkeypatch.setattr(story, "parts", lambda chapters, size=100: ["phần một", "phần hai"])
+    key = project.create(novel(tmp_path))
+
+    def breaks(user):
+        if "phần hai" in user:
+            raise RuntimeError("mất mạng")
+        return READ
+
+    fake_ai(monkeypatch, reading=breaks)
+    with pytest.raises(RuntimeError):
+        story.read(key)
+    asked = fake_ai(monkeypatch, reading=READ)
+    story.read(key)
+    assert len(asked) == 1 and "Phần trước: Lan và Minh" in asked[0][2] and "- Lan (cô bé): girl" in asked[0][2]
+    assert len(project.load(key)["people"]) == 2
+
+
+def test_edited_people_are_not_overwritten():
+    known = [{"name": "Lan", "aliases": [], "look": "tóc trắng do người dùng sửa"}]
+    story.merge(known, [{"name": "lan", "look": "black hair", "role": "nữ chính", "aliases": ["Lan Lan"]}, {"name": ""}, "rác"], ("aliases", "look", "role"))
+    assert known == [{"name": "Lan", "aliases": ["Lan Lan"], "look": "tóc trắng do người dùng sửa", "role": "nữ chính"}]
+
+
+@pytest.mark.parametrize("mode", ["quick", "deep"])
+def test_review_modes_write_a_script(tmp_path, monkeypatch, mode):
+    def writing(user):
+        goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
+        return {"scenes": [{"voice": "chữ " * (goal // 4), "image": "Lan", "people": ["Lan"]} for _ in range(4)]}
+
+    asked = fake_ai(monkeypatch, reading=READ, writing=writing)
+    key = project.create(novel(tmp_path), mode=mode, minutes=2)
+    story.script(key)
+    assert len(project.load(key)["scenes"]) == 4
+    assert "Ngôi đền cổ hiện ra" in asked[-1][2]  # truyện ngắn thì đưa nguyên văn
+
+
+def test_long_deep_review_is_written_in_sections(tmp_path, monkeypatch):
+    def writing(user):
+        goal = int(re.search(r"Viết khoảng (\d+) chữ", user).group(1))
+        return {"scenes": [{"voice": "chữ " * goal, "image": "Lan"}]}
+
+    asked = fake_ai(monkeypatch, reading=READ, writing=writing)
+    text = "\n".join(f"Chương {n}: Tên\n" + "Câu chuyện tiếp diễn. " * 1000 for n in range(1, 5))
+    key = project.create(novel(tmp_path, text), mode="deep", minutes=20)
+    story.script(key)
+    prompts = [u for kind, _, u, _ in asked if kind == "writing"]
+    assert len(prompts) == 3 and "đoạn 1/3" in prompts[0] and "Kết bài" in prompts[-1] and "(chưa có)" not in prompts[1]
+
+
+def test_translation_keeps_the_source(tmp_path, monkeypatch):
+    fake_ai(monkeypatch, reading=READ, cutting=cutting, translating=lambda user: {"lines": {n: f"bản dịch {n}" for n in re.findall(r"^\[(\d+)\]", user, re.M)}})
+    key = project.create(novel(tmp_path), mode="full", translate=True, language="English")
+    story.script(key)
+    scenes = project.load(key)["scenes"]
+    assert all(s["voice"] == f"bản dịch {s['id']}" and s["source"] for s in scenes)
+
+
+def test_art_is_matched_by_file_name_then_by_ai(tmp_path, monkeypatch):
+    asked = fake_ai(monkeypatch, reading=READ, seeing={"pictures": [{"n": 1, "who": [], "about": "bìa", "text": True}, {"n": 2, "who": ["Minh", "Ai đó"], "about": "cậu bé", "solo": True}], "style": "watercolor"})
+    key = project.create(novel(tmp_path))
+    project.add_art(key, jpeg(), "Lan.png")
+    project.add_art(key, jpeg("navy"), "anh 2.png")
+    story.prepare(key)
+    data = project.load(key)
+    assert {p["name"]: p["art"] for p in data["people"]} == {"Lan": 1, "Minh": 2} and data["style"] == "watercolor"
+    assert len(asked[-1][3]) == 2
+
+
+# --- vẽ tranh ---
+
+def ready(tmp_path, monkeypatch, mode="full"):
+    fake_ai(monkeypatch, reading=READ, cutting=cutting, choosing={"scenes": {"1": 1, "2": 99}}, seeing={"pictures": [{"n": 1, "who": ["Lan"], "about": "Lan", "solo": True}], "style": "ink"})
+    key = project.create(novel(tmp_path), mode=mode, last=2)
+    project.add_art(key, jpeg(), "Lan.jpg")
+    story.script(key)
+    return key
+
+
+class Api:
+    """Máy chủ vẽ tranh giả, ghi lại yêu cầu."""
+
+    def __init__(self, monkeypatch, answer):
+        self.calls = []
+
+        def post(url, headers=None, timeout=None, **options):
+            self.calls.append((url, headers, options))
+            code, data = answer(len(self.calls))
+            return httpx.Response(code, json=data, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(httpx, "post", post)
+
+
+B64 = {"data": [{"b64_json": base64.b64encode(jpeg("orange", (1536, 864))).decode()}]}
+
+
+def test_agnes_gets_the_original_art_of_people_in_the_scene(tmp_path, monkeypatch):
+    key = ready(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    api = Api(monkeypatch, lambda n: (200, B64))
+    assert images.draw(key) == 0
+    body = api.calls[0][2]["json"]
+    assert body["size"] == "1536x864" and body["extra_body"]["image"][0].startswith("data:image/jpeg;base64,")
+    assert "Reference image 1 shows the character Lan" in body["prompt"] and "ink" in body["prompt"] and "old shrine" in body["prompt"]
+    assert all(project.picture_of(key, s) for s in project.load(key)["scenes"])
+    before = len(api.calls)
+    images.draw(key)
+    assert len(api.calls) == before  # đã đủ tranh thì không vẽ thêm
+
+
+def test_request_shapes_of_other_services(monkeypatch):
+    for name in images.KEYS.values():
+        monkeypatch.setenv(name, "k")
+    data_uri = "data:image/jpeg;base64," + base64.b64encode(jpeg()).decode()
+    api = Api(monkeypatch, lambda n: (200, {"images": [{"url": data_uri}]}))
+    assert images.fal("p", [b"r"], True) == jpeg()
+    assert api.calls[0][0].endswith("/klein/9b/edit") and api.calls[0][1]["Authorization"] == "Key k" and api.calls[0][2]["json"]["image_size"]["height"] == 1536
+    api = Api(monkeypatch, lambda n: (200, {"candidates": [{"content": {"parts": [{"text": "đây"}, {"inlineData": {"data": base64.b64encode(b"anh").decode()}}]}}]}))
+    assert images.gemini("p", [b"r"], False) == b"anh"
+    assert api.calls[0][2]["json"]["generationConfig"]["imageConfig"] == {"aspectRatio": "16:9"} and "k" not in api.calls[0][0].split("/")
+    api = Api(monkeypatch, lambda n: (200, B64))
+    images.openai("p", [b"1", b"2"], False)
+    images.openai("p", [], False)
+    assert api.calls[0][0].endswith("/images/edits") and len(api.calls[0][2]["files"]) == 2 and api.calls[1][0].endswith("/images/generations")
+
+
+def test_bad_key_stops_at_once_and_busy_is_retried(tmp_path, monkeypatch):
+    key = ready(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    api = Api(monkeypatch, lambda n: (401, {"error": "bad key"}))
+    with pytest.raises(images.NotReady):
+        images.draw(key)
+    assert len(api.calls) <= 3
+    api = Api(monkeypatch, lambda n: (429, {}) if n == 1 else (200, B64))
+    images.agnes("p", [], False)
+    assert len(api.calls) == 2
+
+
+def test_one_failed_scene_does_not_stop_the_rest(tmp_path, monkeypatch):
+    key = ready(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    Api(monkeypatch, lambda n: (400, {"error": "blocked"}) if n == 1 else (200, B64))
+    assert images.draw(key) == 1
+    scenes = project.load(key)["scenes"]
+    assert sum(bool(s["picture"]) for s in scenes) == len(scenes) - 1 and sum("blocked" in s["error"] for s in scenes) == 1
+
+
+def test_people_without_art_get_a_portrait_first(tmp_path, monkeypatch):
+    fake_ai(monkeypatch, reading=READ, cutting=cutting)
+    key = project.create(novel(tmp_path), mode="full", last=2)
+    story.script(key)
+    monkeypatch.setenv("AGNES_API_KEY", "k")
+    api = Api(monkeypatch, lambda n: (200, B64))
+    images.draw(key)
+    assert "Character reference" in api.calls[0][2]["json"]["prompt"] and "extra_body" in api.calls[1][2]["json"]
+    assert project.load(key)["people"][0]["art"] == 1
+
+
+def test_black_or_broken_pictures_are_refused():
+    for data in (jpeg("black"), b"khong phai anh"):
+        with pytest.raises(RuntimeError):
+            images.checked(data)
+
+
+# --- giọng, phụ đề, video ---
+
+def test_captions_follow_the_voice():
+    text = "Lan chạy qua cánh đồng, mưa rơi trắng trời. Minh đuổi theo phía sau rất xa."
+    words = [[w.strip(",."), i * 0.5, i * 0.5 + 0.4] for i, w in enumerate(text.split())]
+    lines = render.captions(text, words, 9, 45)
+    assert " ".join(t for t, _, _ in lines) == text and lines[1][0].startswith("Minh") and lines[1][1] == words[9][1]
+    assert all(a < b for _, a, b in lines) and lines[-1][2] == 9
+    assert [t for t, _, _ in render.captions("雨が降る。彼は走った。" * 4, [], 10, 20)]
+
+
+def test_captions_do_not_leave_a_lone_word():
+    text = "Theo tiếng chuông họ tìm thấy một ngôi nhà nhỏ ở giữa đám nấm khổng lồ. Mèo chạy tới cào cửa."
+    lines = [t for t, _, _ in render.captions(text, [], 8, 64)]
+    assert " ".join(lines) == text and all(len(t.split()) > 3 and len(t) <= 64 for t in lines)
+
+
+def test_symbols_are_not_read_aloud():
+    assert tts.spoken("***\n— Đi thôi! [1] ■■") == "— Đi thôi! 1"
+
+
+@pytest.mark.parametrize("language,code", [("tiếng Việt", "vi"), ("English", "en"), ("日本語", "ja"), ("tiếng Nhật", "ja"), ("pt-BR", "vi")])
+def test_language_codes(language, code):
+    assert tts.code(language) == code
+
+
+@pytest.mark.parametrize("shape", ["wide", "tall"])
+def test_video_has_sound_pictures_and_the_right_length(tmp_path, monkeypatch, shape):
+    monkeypatch.setitem(project.SIZES, shape, (320, 180) if shape == "wide" else (180, 320))
+    silent_voice(monkeypatch)
+    key = ready(tmp_path, monkeypatch)
+    project.edit(key, lambda p: p.update(shape=shape))
+    story.reuse(key)
+    images.keep(key, 2, jpeg("orange", (1536, 864)))
+    video = render.render(key)
+    data = project.load(key)
+    expect = sum(1.0 + (render.CHAPTER_PAUSE if n in (1, 3) else render.PAUSE) for n in range(len(data["scenes"])))
+    assert abs(render.seconds_of(video) - expect) < 0.3
+    info = render.ffmpeg("-i", video, "-f", "null", "-")
+    assert "Audio: aac" in info and ("320x180" if shape == "wide" else "180x320") in info
+    folder = project.folder(key)
+    assert "-->" in (folder / "video.srt").read_text(encoding="utf-8") and (folder / "thumbnail.jpg").stat().st_size > 1000 and "AI" in (folder / "description.txt").read_text(encoding="utf-8")
+    said = {p.name: p.stat().st_mtime_ns for p in (folder / "voice").glob("*.mp3")}
+    web.save_scene(key, {"id": 1, "voice": "Lời mới."})
+    render.speak(key)
+    assert all((folder / "voice" / n).stat().st_mtime_ns == t for n, t in said.items()) and len(list((folder / "voice").glob("*.mp3"))) == len(said) + 1
+
+
+def test_motion_never_leaves_the_picture(tmp_path):
+    path = tmp_path / "a.jpg"
+    path.write_bytes(jpeg("white", (1536, 864)))
+    for number in range(8):
+        shot = render.Shot(path, (320, 180), 0, 5, number)
+        shot.prepare()
+        for now in (0, 2.5, 5.7):
+            frame = shot.frame(now)
+            assert frame.size == (320, 180) and min(low for low, _ in frame.getextrema()) > 240
+
+
+# --- web ---
+
+@pytest.fixture
+def site():
+    server = web.Server(("127.0.0.1", 0), web.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def call(path, body=None, token=web.TOKEN, host=None):
+        data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
+        request = Request(f"http://127.0.0.1:{server.server_port}{path}", data=data, headers={"X-Token": token, **({"Host": host} if host else {})})
+        try:
+            with urlopen(request, timeout=20) as reply:
+                return reply.status, reply.read()
+        except HTTPError as error:
+            return error.code, error.read()
+
+    yield call
+    server.shutdown()
+    server.server_close()
+
+
+def test_web_from_upload_to_edit(site, tmp_path, monkeypatch):
+    code, body = site("/new?name=truyen.txt&title=%3Cscript%3E&mode=full&last=2", TEXT.encode())
+    key = json.loads(body)["key"]
+    assert code == 200 and site(f"/art/{key}?name=Lan.jpg", jpeg())[0] == 200
+    assert b"<script>alert" not in site("/")[1] and b"&lt;script&gt;" in site("/")[1]
+    fake_ai(monkeypatch, reading=READ, cutting=cutting, seeing={"pictures": [{"n": 1, "who": ["Lan"], "about": "x", "solo": True}]})
+    assert site(f"/run/{key}", {"step": "script"})[0] == 200
+    for _ in range(100):
+        if not json.loads(site("/status")[1])["running"]:
+            break
+        time.sleep(0.05)
+    data = json.loads(site(f"/data/{key}")[1])
+    assert len(data["scenes"]) == 4 and data["estimate"]["left"] == 4 and "summaries" not in data
+    people = [{**p, "was": p["name"], "name": "Lan Anh" if p["name"] == "Lan" else p["name"]} for p in data["people"]]
+    assert site(f"/save/{key}", {"people": people})[0] == 200
+    assert project.load(key)["scenes"][0]["people"] == ["Lan Anh"] and project.load(key)["art"][0]["who"] == ["Lan Anh"]
+    assert site(f"/scene/{key}", {"id": 1, "split": True})[0] == 200 and len(project.load(key)["scenes"]) == 5
+    assert site(f"/picture/{key}?scene=2", jpeg("orange"))[0] == 200 and project.load(key)["scenes"][-1]["picture"] == ""
+    assert "Reference image 1" in json.loads(site(f"/describe/{key}", {"id": 1})[1])["prompt"]
+    picture = next(s["picture"] for s in project.load(key)["scenes"] if s["picture"])
+    assert site(f"/file/{key}/pictures/{picture}")[0] == 200
+    assert site(f"/save/{key}", {"mode": "quick"})[0] == 200 and project.load(key)["scenes"] == []
+    assert site(f"/delete/{key}", {})[0] == 200 and site(f"/data/{key}")[0] == 404
+
+
+def test_web_refuses_strangers(site):
+    assert site("/settings", {"AGNES_API_KEY": "x"}, token="sai")[0] == 403
+    assert site("/", host="evil.example")[0] == 403
+    for path in ("/static/..%2fweb.py", "/file/../art/x.jpg", "/result/abcdefg/project.json", "/data/..%2f.."):
+        assert site(path)[0] == 404
+
+
+def test_keys_are_saved_but_never_shown(site):
+    assert site("/settings", {"FAL_KEY": "bi-mat-123", "REFERENCES": "2"})[0] == 200
+    assert "FAL_KEY=bi-mat-123" in config.ENV.read_text(encoding="utf-8") and b"bi-mat-123" not in site("/settings")[1]
+    assert images.source() == "fal" and site("/settings", {"PATH": "x"})[0] == 400 and site("/settings", {"LLM_CHAIN": "sai"})[0] == 400
+
+
+def test_running_job_can_be_stopped(tmp_path, monkeypatch):
+    key = project.create(novel(tmp_path))
+
+    def slow(_):
+        while True:
+            stop.check()
+            time.sleep(0.01)
+
+    monkeypatch.setitem(web.STEPS, "prepare", slow)
+    web.start(key, "prepare")
+    with pytest.raises(web.Busy):
+        web.start(key, "draw")
+    while not stop.request():
+        time.sleep(0.01)
+    for _ in range(200):
+        if not web.STATE["running"]:
+            break
+        time.sleep(0.01)
+    assert "Đã dừng" in web.STATE["done"]

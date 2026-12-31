@@ -1,0 +1,118 @@
+const root = $("project");
+let P, voices = null;
+const art = id => P.art.find(a => a.id === id);
+const run = (step, only) => e => during(e.target, async () => { await post("/run/" + P.key, {step, only}); was = true; $("bar").hidden = false; });
+const go = (label, step, main) => el("button", {className: main ? "main" : "", onclick: run(step)}, label);
+const load = async () => { P = await (await fetch("/data/" + APP.key)).json(); };
+const refresh = async () => { await load(); draw(); };
+
+function overview() {
+  const e = P.estimate, f = (name, label, node) => { node.name = name; return el("label", {}, label, node); };
+  const form = el("div", {className: "panel"},
+    f("mode", "Chế độ", el("select", {}, Object.entries(P.modes).map(([k, v]) => el("option", {value: k, selected: k === P.mode}, v)))),
+    f("first", "Từ chương", el("input", {type: "number", min: 1, max: P.chapters.length, value: P.first})),
+    f("last", `Đến chương (có ${P.chapters.length})`, el("input", {type: "number", min: 1, max: P.chapters.length, value: P.last})),
+    P.mode !== "full" && f("minutes", "Số phút (0 = tự chọn)", el("input", {type: "number", min: 0, step: .5, value: P.minutes})),
+    f("shape", "Khổ video", el("select", {}, [["wide", "Ngang 16:9"], ["tall", "Dọc 9:16"]].map(([k, v]) => el("option", {value: k, selected: k === P.shape}, v)))),
+    f("language", "Ngôn ngữ lời đọc", el("input", {value: P.language})),
+    f("voice", "Giọng đọc", el("input", {value: P.voice, placeholder: voices?.default || "mặc định", "list": "voices"})),
+    el("label", {className: "wide"}, "Nét vẽ (tiếng Anh, AI tự tả theo tranh gốc)", Object.assign(el("input", {value: P.style}), {name: "style"})),
+    el("label", {className: "wide"}, "Ghi chú cho AI", Object.assign(el("textarea", {rows: 2, value: P.notes}), {name: "notes"})),
+    el("datalist", {id: "voices"}, (voices?.voices || []).map(v => el("option", {value: v.name}, v.gender === "Male" ? "nam" : "nữ"))),
+    el("button", {onclick: ev => during(ev.target, async () => {
+      const values = Object.fromEntries([...form.querySelectorAll("[name]")].map(i => [i.name, i.value]));
+      values.first = +values.first; values.last = +values.last; if ("minutes" in values) values.minutes = +values.minutes;
+      const lost = P.scenes.length && (values.mode !== P.mode || values.first !== P.first || values.last !== P.last);
+      if (lost && !confirm("Đổi chế độ hoặc chương sẽ bỏ kịch bản và tranh đã vẽ. Tiếp tục?")) return;
+      await post("/save/" + P.key, values); voices = null; await loadVoices(); await refresh(); toast("Đã lưu");
+    })}, "Lưu"));
+  const money = e.usd !== null ? `, khoảng ${e.usd} USD` : "";
+  const done = P.scenes.length;
+  return [el("h1", {}, P.title),
+    el("p", {className: "soft"}, `${e.characters.toLocaleString("vi")} ký tự, AI đọc ${e.parts} lượt (đã đọc ${P.read}). Video khoảng ${e.minutes} phút, ${e.pictures} tranh.` +
+      (done ? ` Còn phải vẽ ${e.left} tranh${e.left ? money : ""}.` : "") + (e.source ? ` Nguồn vẽ: ${e.source}.` : "")),
+    !e.source && el("p", {className: "bad"}, "Chưa có nguồn vẽ tranh. ", el("a", {href: "/settings"}, "Dán khóa trong Cài đặt"), ", hoặc tự đưa ảnh vào từng cảnh."),
+    el("p", {className: "row"}, go("1. Đọc truyện, xem tranh", "prepare"), done ? el("button", {onclick: ev => confirm("Bỏ kịch bản và tranh hiện tại để viết lại?") && run("again")(ev)}, "2. Viết lại kịch bản") : go("2. Viết kịch bản", "script"),
+      go("3. Vẽ tranh còn thiếu", "draw"), P.art.length > 0 && done > 0 && go("hoặc dùng tranh gốc", "reuse"), go("4. Dựng video", "render"), go("Làm hết các bước", "all", true)),
+    el("details", {open: !P.read}, el("summary", {}, "Tùy chọn"), form)];
+}
+
+function result() {
+  const at = P.files["video.mp4"];
+  if (!at) return [];
+  const link = (name, label) => P.files[name] && el("a", {href: `/result/${P.key}/${name}`, download: name}, label);
+  return [el("h2", {}, "Video"), el("video", {src: `/result/${P.key}/video.mp4?${at}`, controls: true, preload: "metadata"}),
+    el("p", {className: "row"}, link("video.mp4", "Tải video"), link("video.srt", "Phụ đề"), link("thumbnail.jpg", "Ảnh bìa"), link("description.txt", "Mô tả"))];
+}
+
+function people() {
+  const cards = P.people.map(p => {
+    const mine = {...p, was: p.name};
+    const see = el("div");
+    const show = () => see.replaceChildren(art(mine.art) ? el("img", {src: `/file/${P.key}/art/${art(mine.art).file}`, alt: mine.name}) : el("div", {className: "none"}, "chưa có tranh mẫu"));
+    show();
+    const card = el("div", {className: "person"}, see, el("div", {},
+      el("input", {value: p.name, "aria-label": "Tên", oninput: e => mine.name = e.target.value}),
+      el("textarea", {rows: 3, value: p.look || "", placeholder: "Ngoại hình (tiếng Anh)", "aria-label": "Ngoại hình", oninput: e => mine.look = e.target.value}),
+      el("input", {value: p.address || "", placeholder: "Xưng hô", "aria-label": "Xưng hô", oninput: e => mine.address = e.target.value}),
+      el("select", {"aria-label": "Tranh mẫu", onchange: e => { mine.art = +e.target.value || null; show(); }}, el("option", {value: ""}, "chọn tranh mẫu"),
+        P.art.map(a => el("option", {value: a.id, selected: a.id === p.art}, `Tranh ${a.id}${a.name ? " " + a.name : ""}${a.who.length ? " (" + a.who.join(", ") + ")" : ""}`))),
+      el("button", {onclick: () => { mine.gone = true; card.remove(); }}, "Bỏ")));
+    return [mine, card];
+  });
+  const box = el("div", {className: "people"}, cards.map(c => c[1]));
+  return [el("h2", {}, `Nhân vật (${P.people.length})`), !P.people.length ? el("p", {className: "soft"}, "AI sẽ lập hồ sơ khi đọc truyện.") :
+    el("p", {className: "note"}, "Tranh mẫu và ngoại hình quyết định nhân vật có giống nhau giữa các cảnh không. Hãy xem kĩ trước khi vẽ."), box,
+    P.people.length > 0 && el("button", {onclick: e => during(e.target, async () => { await post("/save/" + P.key, {people: cards.map(c => c[0]).filter(m => !m.gone)}); await refresh(); toast("Đã lưu"); })}, "Lưu nhân vật")];
+}
+
+function gallery() {
+  const add = el("input", {type: "file", accept: "image/*", multiple: true, onchange: async e => {
+    for (const file of e.target.files) try { await post(`/art/${P.key}?` + new URLSearchParams({name: file.name}), null, file); } catch (x) { toast(`${file.name}: ${x.message}`, true); }
+    await refresh();
+  }});
+  return [el("details", {open: !P.read}, el("summary", {}, `Tranh gốc (${P.art.length})`), el("p", {}, "Thêm tranh: ", add),
+    el("div", {className: "art"}, P.art.map(a => el("figure", {}, el("img", {src: `/file/${P.key}/art/${a.file}`, alt: a.about || a.name, loading: "lazy"}), `${a.id}. ${a.who.join(", ") || a.name} ${a.about}`))))];
+}
+
+function sceneCard(s, n) {
+  const src = s.picture ? `/file/${P.key}/pictures/${s.picture}` : art(s.original) ? `/file/${P.key}/art/${art(s.original).file}` : "";
+  const voice = el("textarea", {rows: 4, value: s.voice, "aria-label": "Lời đọc"}), image = el("textarea", {rows: 3, value: s.image, "aria-label": "Tả tranh"});
+  let chosen = [...s.people];
+  const tags = P.people.map(p => el("button", {className: "tag" + (chosen.includes(p.name) ? " on" : ""), onclick: e => {
+    chosen = chosen.includes(p.name) ? chosen.filter(x => x !== p.name) : [...chosen, p.name]; e.target.classList.toggle("on"); }}, p.name));
+  const main = tags.filter((t, i) => s.people.includes(P.people[i].name) || i < 6), rest = tags.filter(t => !main.includes(t));
+  const save = (more = {}) => post("/scene/" + P.key, {id: s.id, voice: voice.value, image: image.value, people: chosen, ...more});
+  const act = (label, work) => el("button", {onclick: e => during(e.target, work)}, label);
+  const file = el("input", {type: "file", accept: "image/*", hidden: true, onchange: () => during(null, async () => { await save(); await post(`/picture/${P.key}?scene=${s.id}`, null, file.files[0]); await one(s.id); })});
+  const card = el("div", {className: "scene", id: "s" + s.id},
+    el("div", {className: "view"}, src ? el("img", {src, alt: s.image, loading: "lazy"}) : el("div", {className: "none"}, "chưa có tranh"),
+      s.error && el("p", {className: "bad"}, s.error),
+      el("select", {"aria-label": "Dùng tranh gốc", onchange: e => during(null, async () => { await save({original: +e.target.value}); await one(s.id); })}, el("option", {value: 0}, "dùng tranh gốc..."),
+        P.art.map(a => el("option", {value: a.id, selected: a.id === s.original}, `Tranh ${a.id} ${a.who.join(", ") || a.name}`)))),
+    el("div", {}, el("b", {}, `Cảnh ${n + 1}`), s.chapter ? el("span", {className: "soft"}, " · " + (P.chapters[s.chapter - 1] || "")) : null, voice, image, el("div", {}, main, rest.length > 0 && el("details", {}, el("summary", {}, "Người khác"), rest)),
+      el("div", {className: "row"}, act("Lưu", async () => { await save(); toast("Đã lưu"); }),
+        act(s.picture ? "Vẽ lại" : "Vẽ", async () => { await save(); await post("/run/" + P.key, {step: "draw", only: [s.id]}); was = true; }),
+        act("AI sửa", async () => { const request = prompt("Muốn sửa gì ở cảnh này?"); if (request === null) return; await save(); const r = await post("/rewrite/" + P.key, {id: s.id, request});
+          voice.value = r.voice; image.value = r.image; chosen = r.people; P.people.forEach((p, i) => tags[i].classList.toggle("on", chosen.includes(p.name))); toast("Xem lại rồi bấm Lưu"); }),
+        act("Đưa ảnh vào", () => file.click()), file,
+        act("Chép lời nhắc vẽ", async () => { await save(); const d = await post("/describe/" + P.key, {id: s.id}); await copyText(d.prompt); if (d.art.length) toast(`Đã chép. Đính kèm theo thứ tự: tranh ${d.art.map(f => +f.slice(0, 3)).join(", ")}`); }),
+        act("Tách đôi", async () => { await save({split: true}); await refresh(); }),
+        act("Xóa cảnh", async () => { if (confirm("Xóa cảnh này?")) { await post("/scene/" + P.key, {id: s.id, remove: true}); await refresh(); } }))));
+  return card;
+}
+async function one(id) { await load(); const n = P.scenes.findIndex(s => s.id === id); $("s" + id)?.replaceWith(sceneCard(P.scenes[n], n)); }
+
+function draw() {
+  const list = el("div"), step = 30;
+  const more = from => { P.scenes.slice(from, from + step).forEach((s, i) => list.append(sceneCard(s, from + i)));
+    if (from + step < P.scenes.length) { const b = el("button", {onclick: () => { b.remove(); more(from + step); }}, `Hiện thêm (còn ${P.scenes.length - from - step} cảnh)`); list.append(b); } };
+  more(0);
+  root.replaceChildren(...[...overview(), ...result(), ...people(), ...gallery(), el("h2", {}, `Các cảnh (${P.scenes.length})`), list,
+    el("p", {}, el("button", {className: "bad", onclick: e => confirm("Xóa hẳn dự án này, gồm tranh và video?") && during(e.target, async () => { await post("/delete/" + P.key); location = "/"; })}, "Xóa dự án"))].filter(Boolean));
+}
+async function loadVoices() { try { voices = await post("/voices", {language: P.language}); } catch { voices = {voices: []}; } }
+onEnd = refresh;
+let seen = "";
+onStep = s => { if (/vẽ tranh/.test(s.message) && s.message !== seen) { seen = s.message; load().then(() => P.scenes.forEach((c, n) => { const card = $("s" + c.id), img = card?.querySelector("img"); if (c.picture && card && !img?.src.endsWith(c.picture) && !card.contains(document.activeElement)) card.replaceWith(sceneCard(c, n)); })); } };
+load().then(async () => { draw(); await loadVoices(); $("voices")?.replaceChildren(...(voices.voices || []).map(v => el("option", {value: v.name}, v.gender === "Male" ? "nam" : "nữ"))); });

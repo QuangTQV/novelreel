@@ -1,0 +1,436 @@
+"""Giao diện trên máy của bạn: tải truyện lên, sửa hồ sơ nhân vật, duyệt từng cảnh, dựng video."""
+
+import json
+import logging
+import re
+import secrets
+import threading
+import webbrowser
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.request import urlopen
+
+from . import book, config, images, llm, project, render, settings, stop, story, tts
+
+log = logging.getLogger("novelreel.web")
+TOKEN = secrets.token_urlsafe(16)  # chặn trang web khác gửi lệnh hộ
+MAX_UPLOAD = 500 * 1024 ** 2
+STATE = {"running": False, "key": "", "message": "", "error": "", "done": ""}
+LOCK = threading.Lock()
+STATIC = Path(__file__).with_name("static")
+KINDS = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".mp3": "audio/mpeg",
+         ".srt": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8"}
+RESULTS = ("video.mp4", "video.srt", "thumbnail.jpg", "description.txt")
+
+
+class Progress(logging.Handler):
+    def emit(self, record):
+        if STATE["running"]:
+            STATE["message"] = record.getMessage()
+
+
+def draw_all(key: str) -> str:
+    failed = images.draw(key)
+    return f"Còn {failed} cảnh chưa vẽ được, xem lý do ở từng cảnh" if failed else "Đã vẽ xong"
+
+
+def everything(key: str) -> str:
+    story.script(key)
+    note = draw_all(key)
+    render.render(key)
+    return "Video đã xong" + (f". {note}" if note != "Đã vẽ xong" else "")
+
+
+STEPS = {
+    "prepare": lambda key: story.prepare(key) or "Đã đọc xong. Hãy xem lại nhân vật rồi viết kịch bản",
+    "script": lambda key: story.script(key) or "Đã có kịch bản. Hãy xem lại các cảnh rồi vẽ tranh",
+    "again": lambda key: (story.restart(key), story.script(key)) and "Đã viết lại kịch bản",
+    "draw": draw_all,
+    "reuse": lambda key: story.reuse(key) or "Đã chọn tranh gốc cho các cảnh",
+    "render": lambda key: render.render(key) and "Video đã xong",
+    "all": everything,
+}
+
+
+def start(key: str, step: str, only: list[int] | None = None) -> None:
+    project.load(key)
+    if step not in STEPS:
+        raise ValueError("Không có bước này")
+    with LOCK:
+        if STATE["running"]:
+            raise Busy("Đang làm một việc khác, chờ xong hoặc bấm Dừng")
+        STATE.update(running=True, key=key, message="Đang bắt đầu", error="", done="")
+
+    def work():
+        stop.begin()
+        try:
+            if step == "draw" and only:
+                failed = images.draw(key, only)
+                done = f"Có {failed} cảnh chưa vẽ được" if failed else "Đã vẽ lại"
+            else:
+                done = STEPS[step](key)
+            STATE.update(done=done)
+        except stop.Stopped:
+            STATE.update(done="Đã dừng. Chạy lại sẽ làm tiếp từ chỗ dở")
+        except (RuntimeError, ValueError) as error:
+            STATE.update(error=str(error))
+        except Exception as error:
+            log.exception("Việc chạy nền lỗi")
+            STATE.update(error=f"Lỗi {type(error).__name__}. Xem chi tiết trong cửa sổ dòng lệnh")
+        finally:
+            stop.end()
+            STATE.update(running=False, message="")
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+class Busy(RuntimeError):
+    pass
+
+
+def view(key: str) -> dict:
+    """Dữ liệu cho trang dự án, kèm ước tính."""
+    data = project.load(key)
+    chapters = project.chapters(key)
+    size = sum(len(c["text"]) for c in chapters)
+    parts = len(story.parts(chapters))
+    if data["scenes"]:
+        minutes = sum(len(s["voice"]) for s in data["scenes"]) / story.rate(data["scenes"][0]["voice"]) / 60
+    elif data["mode"] == "full":
+        minutes = size / story.rate(chapters[0]["text"]) / 60
+    else:
+        minutes = data["minutes"] or story.default_minutes(data["mode"], parts)
+    left = images.cost(data)
+    return {**{k: v for k, v in data.items() if k != "summaries"}, "read": len(data["summaries"]), "key": key, "modes": project.MODES,
+            "estimate": {"characters": size, "parts": parts, "minutes": round(minutes, 1), "pictures": len(data["scenes"]) or round(minutes * 60 / story.seconds()), **left},
+            "files": {name: int((project.folder(key) / name).stat().st_mtime) for name in RESULTS if (project.folder(key) / name).exists()}}
+
+
+def save(key: str, asked: dict) -> None:
+    """Người dùng sửa phần chung và hồ sơ nhân vật."""
+    line = lambda value, size=500: " ".join(str(value or "").split())[:size]
+
+    def change(p):
+        art = {a["id"] for a in p["art"]}
+        if "people" in asked:
+            people = []
+            for q in asked["people"][:200]:
+                name = line(q.get("name"), 80)
+                if name and name not in {x["name"] for x in people}:
+                    people.append({"name": name, "aliases": [line(a, 80) for a in q.get("aliases") or [] if line(a)][:8], "look": line(q.get("look")),
+                                   "role": line(q.get("role")), "address": line(q.get("address")), "art": q.get("art") if q.get("art") in art else None})
+                    was = line(q.get("was"), 80)
+                    if was and was != name:  # đổi tên thì các cảnh và tranh đổi theo
+                        for item in [*p["scenes"], *p["art"]]:
+                            field = "people" if "people" in item else "who"
+                            item[field] = [name if n == was else n for n in item[field]]
+            p["people"] = people
+        if "places" in asked:
+            p["places"] = [{"name": line(q.get("name"), 80), "look": line(q.get("look"))} for q in asked["places"][:200] if line(q.get("name"))]
+        for field, size in (("style", 400), ("voice", 80), ("title", 120), ("language", 40)):
+            if field in asked:
+                p[field] = line(asked[field], size) or p[field] * (field in ("title", "language"))
+        if "notes" in asked:
+            p["notes"] = str(asked["notes"]).strip()[:4000]
+        if "minutes" in asked:
+            p["minutes"] = max(0.0, min(180.0, float(asked["minutes"] or 0)))
+        if "translate" in asked:
+            p["translate"] = bool(asked["translate"])
+        if asked.get("shape") in project.SIZES:
+            p["shape"] = asked["shape"]
+        if asked.get("mode") in project.MODES and asked["mode"] != p["mode"]:
+            p.update(mode=asked["mode"], scenes=[], cut=0, scripted=False)
+        if "first" in asked or "last" in asked:
+            first, last = int(asked.get("first") or p["first"]), int(asked.get("last") or p["last"])
+            if not 1 <= first <= last <= len(p["chapters"]):
+                raise ValueError(f"Chương phải từ 1 đến {len(p['chapters'])}")
+            if (first, last) != (p["first"], p["last"]):
+                p.update(first=first, last=last, summaries={}, scenes=[], cut=0, scripted=False)
+
+    project.edit(key, change)
+
+
+def save_scene(key: str, asked: dict) -> None:
+    def change(p):
+        at = next((i for i, s in enumerate(p["scenes"]) if s["id"] == asked.get("id")), None)
+        if at is None:
+            raise ValueError("Không có cảnh này")
+        now = p["scenes"][at]
+        if asked.get("remove"):
+            p["scenes"].pop(at)
+            return
+        if "voice" in asked:
+            if not re.search(r"\w", str(asked["voice"])):
+                raise ValueError("Lời đọc không được để trống. Muốn bỏ thì bấm Xóa cảnh")
+            now["voice"] = str(asked["voice"]).strip()[:6000]
+        if "image" in asked:
+            now["image"] = " ".join(str(asked["image"]).split())[:900]
+        if "people" in asked:
+            now["people"] = [n for n in dict.fromkeys(asked["people"]) if n in {q["name"] for q in p["people"]}][:4]
+        if "place" in asked:
+            now["place"] = str(asked["place"])[:80]
+        if "original" in asked:
+            now.update(original=asked["original"] if asked["original"] in {a["id"] for a in p["art"]} else 0, error="")
+            if now["original"]:
+                now["picture"] = ""
+        if asked.get("split"):  # tách thành hai cảnh ở giữa, tại chỗ hết câu
+            lines = book.sentences(now["voice"], short=0)
+            if len(lines) < 2:
+                raise ValueError("Cảnh chỉ có một câu, không tách được")
+            p["next"] = p.get("next", 0) + 1
+            p["scenes"].insert(at + 1, {**now, "id": p["next"], "voice": "".join(lines[len(lines) // 2:]).strip(), "picture": "", "original": 0, "error": ""})
+            now["voice"] = "".join(lines[:len(lines) // 2]).strip()
+
+    project.edit(key, change)
+
+
+def page(title: str, body: str, script: str = "", **data) -> bytes:
+    known = json.dumps({"token": TOKEN, **data}, ensure_ascii=False).replace("<", "\\u003c")
+    return f"""<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{escape(title)}</title>
+<link rel="stylesheet" href="/static/style.css"><header><a class="logo" href="/">Novel<b>Reel</b></a><nav><a href="/">Dự án</a><a href="/settings">Cài đặt</a></nav></header>
+<main>{body}</main><div id="bar" hidden><span id="message"></span><button id="stop">Dừng</button></div>
+<div id="ask" hidden><b>Cần bạn dán sang ứng dụng AI</b><p>1. Chép lời nhắc, dán vào ChatGPT, Claude hoặc Gemini trên web.<br>2. Chép trọn câu trả lời, dán vào đây.</p>
+<button id="copy">Chép lời nhắc</button><textarea id="reply" rows="5" placeholder="Dán câu trả lời của AI"></textarea><button id="send" class="main">Gửi câu trả lời</button><p id="ask-note"></p></div>
+<script>const APP={known}</script><script src="/static/app.js"></script>{f'<script src="/static/{script}"></script>' if script else ''}</html>""".encode()
+
+
+def home() -> bytes:
+    rows = "".join(f'<a class="card" href="/p/{p["key"]}"><b>{escape(p["title"] or "")}</b><span>{escape(project.MODES.get(p["mode"], ""))}, {p["scenes"]} cảnh'
+                   f'{", đã có video" if p["video"] else ""}</span></a>' for p in project.every())
+    modes = "".join(f'<option value="{k}"{" selected" if k == "quick" else ""}>{escape(v)}</option>' for k, v in project.MODES.items())
+    return page("NovelReel", f"""<h1>Biến truyện thành video</h1>
+<form id="new" class="panel">
+<label class="wide">File truyện <input type="file" name="book" accept="{",".join(book.KINDS)}" required><small>{", ".join(k[1:].upper() for k in book.KINDS)}. EPUB có sẵn tranh thì tranh được lấy ra luôn</small></label>
+<label class="wide">Tranh gốc (không bắt buộc) <input type="file" name="art" accept="image/*" multiple><small>Đặt tên file theo tên nhân vật thì khớp chính xác nhất, ví dụ <i>Lan Anh.jpg</i></small></label>
+<label>Tên truyện <input name="title" placeholder="lấy từ file"></label>
+<label>Chế độ <select name="mode">{modes}</select></label>
+<label>Khổ video <select name="shape"><option value="wide">Ngang 16:9</option><option value="tall">Dọc 9:16</option></select></label>
+<label>Số phút (review) <input name="minutes" type="number" min="0" max="180" step="0.5" placeholder="tự chọn"></label>
+<label>Từ chương <input name="first" type="number" min="1" value="1"></label>
+<label>Đến chương <input name="last" type="number" min="1" placeholder="tự chọn"></label>
+<label>Ngôn ngữ lời đọc <input name="language" value="tiếng Việt"></label>
+<label class="check"><input type="checkbox" name="translate" value="1"> Chế độ đầy đủ: truyện đang ở tiếng khác, hãy dịch</label>
+<label class="wide">Ghi chú cho AI <textarea name="notes" rows="2" placeholder="Bối cảnh, xưng hô, điều cần nhấn mạnh hoặc tránh tiết lộ"></textarea></label>
+<button class="main">Tạo dự án</button><p class="wide note">Chỉ dùng truyện và tranh bạn có quyền dùng. Chế độ đầy đủ đọc nguyên văn nên cần được tác giả cho phép nếu bạn đăng công khai.</p></form>
+<h2>Đã tạo</h2><div class="cards">{rows or "<p>Chưa có dự án nào.</p>"}</div>""", "home.js")
+
+
+def settings_page() -> bytes:
+    return page("Cài đặt · NovelReel", '<h1>Cài đặt</h1><div id="settings"></div><p class="row"><button id="save" class="main">Lưu</button>'
+                '<button id="check">Thử các nguồn AI đọc chữ</button><button id="test-image">Vẽ thử một tranh</button></p><div id="result"></div>', "settings.js", groups=settings.current())
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _local(self) -> bool:
+        # Chặn DNS rebinding: chỉ nhận yêu cầu gửi tới địa chỉ máy này.
+        if self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost"):
+            return True
+        self.send_error(403)
+        return False
+
+    def _send(self, body: bytes, kind: str, code: int = 200) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data, code: int = 200) -> None:
+        self._send(json.dumps(data, ensure_ascii=False).encode(), "application/json", code)
+
+    def _fail(self, code: int, text: str) -> None:
+        self._json({"error": text}, code)
+
+    def _file(self, path: Path) -> None:
+        """Hỗ trợ Range để trình duyệt tua được video."""
+        size = path.stat().st_size
+        first, last = 0, size - 1
+        wanted = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        if wanted and int(wanted.group(1)) < size:
+            first, last = int(wanted.group(1)), min(last, int(wanted.group(2) or last))
+        else:
+            wanted = None
+        self.send_response(206 if wanted else 200)
+        self.send_header("Content-Type", KINDS.get(path.suffix, "application/octet-stream"))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(last - first + 1))
+        if wanted:
+            self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+        self.end_headers()
+        with path.open("rb") as handle:
+            handle.seek(first)
+            left = last - first + 1
+            while left > 0 and (chunk := handle.read(min(left, 1 << 20))):
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    def do_GET(self):
+        if not self._local():
+            return
+        parts = unquote(urlsplit(self.path).path).strip("/").split("/")
+        try:
+            if parts == [""]:
+                return self._send(home(), "text/html; charset=utf-8")
+            if parts == ["settings"]:
+                return self._send(settings_page(), "text/html; charset=utf-8")
+            if parts == ["hello"]:
+                return self._json({"app": "NovelReel"})
+            if parts == ["status"]:
+                return self._json({**STATE, "ask": llm.ASKING["id"] if llm.ASKING["prompt"] else 0})
+            if len(parts) == 2 and parts[0] == "static" and (STATIC / parts[1]).name == parts[1] and (STATIC / parts[1]).is_file():
+                return self._send((STATIC / parts[1]).read_bytes(), KINDS[Path(parts[1]).suffix])
+            if len(parts) == 2 and parts[0] == "p":
+                return self._send(page(project.load(parts[1])["title"] + " · NovelReel", '<div id="project"></div>', "project.js", key=parts[1]), "text/html; charset=utf-8")
+            if len(parts) == 2 and parts[0] == "data":
+                return self._json(view(parts[1]))
+            if len(parts) == 3 and parts[0] == "result" and parts[2] in RESULTS:
+                return self._file(project.folder(parts[1]) / parts[2])
+            if len(parts) == 4 and parts[0] == "file" and parts[2] in ("art", "pictures") and re.fullmatch(r"[\w-]+\.jpg", parts[3]):
+                return self._file(project.folder(parts[1]) / parts[2] / parts[3])
+        except (BrokenPipeError, ConnectionError):
+            return
+        except (ValueError, KeyError, FileNotFoundError):
+            pass
+        self.send_error(404)
+
+    def do_POST(self):
+        if not self._local():
+            return
+        url = urlsplit(self.path)
+        length = int(self.headers.get("Content-Length", 0))
+        if length > MAX_UPLOAD:
+            self.close_connection = True
+            return self._fail(413, "File quá lớn")
+        body = self.rfile.read(length)
+        if self.headers.get("X-Token") != TOKEN:
+            return self._fail(403, "Hãy tải lại trang rồi thử lại")
+        parts = url.path.strip("/").split("/")
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            if parts == ["new"]:
+                return self._json({"key": self._new(query, body)})
+            if parts[0] in ("art", "picture") and len(parts) == 2:
+                if parts[0] == "art":
+                    return self._json(project.add_art(parts[1], body, query.get("name", "")))
+                picture = book.usable(body)
+                if not picture:
+                    raise ValueError(f"Ảnh hỏng hoặc nhỏ hơn {book.SMALLEST} điểm ảnh")
+                images.keep(parts[1], int(query["scene"]), picture)
+                return self._json({})
+            asked = json.loads(body or b"{}")
+            if not isinstance(asked, dict):
+                raise ValueError("Dữ liệu không hợp lệ")
+            return self._json(self._do(parts, asked) or {})
+        except Busy as error:
+            self._fail(409, str(error))
+        except (ValueError, RuntimeError) as error:
+            self._fail(400, str(error) if not isinstance(error, json.JSONDecodeError) else "Dữ liệu không hợp lệ")
+        except (KeyError, TypeError, AttributeError):
+            self._fail(400, "Dữ liệu không hợp lệ")
+        except ConnectionError:  # người dùng đã rời trang
+            pass
+        except Exception as error:
+            log.exception("Yêu cầu lỗi")
+            self._fail(502, f"{type(error).__name__}, hãy thử lại")
+
+    def _new(self, query: dict, body: bytes) -> str:
+        suffix = Path(query.get("name", "")).suffix.lower()
+        if suffix not in book.KINDS:
+            raise ValueError(f"Chỉ nhận file {', '.join(book.KINDS)}")
+        path = config.data_dir() / f"upload-{secrets.token_hex(4)}{suffix}"
+        path.write_bytes(body)
+        try:
+            return project.create(path, query.get("title") or Path(query["name"]).stem * (suffix != ".epub"), query.get("mode", "quick"), query.get("shape", "wide"),
+                                  query.get("language", ""), query.get("translate") == "1", float(query.get("minutes") or 0), int(query.get("first") or 1),
+                                  int(query.get("last") or 0), query.get("notes", ""))
+        finally:
+            path.unlink(missing_ok=True)
+
+    def _do(self, parts: list[str], asked: dict):
+        name, key = parts[0], parts[1] if len(parts) == 2 else ""
+        if name == "stop":
+            if not stop.request():
+                raise ValueError("Không có việc nào đang chạy")
+        elif name == "prompt":
+            return dict(llm.ASKING)
+        elif name == "answer":
+            llm.answer(asked.get("id"), asked.get("text"))
+        elif name == "settings":
+            if STATE["running"]:
+                raise Busy("Chờ việc đang chạy xong rồi hãy đổi cài đặt")
+            settings.save(asked)
+        elif name == "check-ai":
+            return {"result": llm.check()}
+        elif name == "test-image":
+            source = images.source()
+            if not source:
+                raise ValueError("Chưa có nguồn vẽ tranh nào có khóa. Dán khóa rồi bấm Lưu trước")
+            data = images.checked(images.SOURCES[source]("A young swordswoman with short silver hair standing on a windy hill at sunset. " + images.STYLE + ". No text.", [], False))
+            return {"picture": images._uri(data), "source": source}
+        elif name == "voices":
+            code = tts.code(str(asked.get("language") or ""))
+            return {"voices": [v for v in tts.voices() if v["locale"].startswith(code)] if config.get("VOICE_ENGINE", "edge") == "edge" else [], "default": tts.DEFAULTS[code]}
+        elif name == "run" and key:
+            only = asked.get("only")
+            start(key, str(asked.get("step")), [int(n) for n in only] if only else None)
+        elif name == "save" and key:
+            if STATE["running"] and STATE["key"] == key and {"mode", "first", "last"} & set(asked):
+                raise Busy("Đang xử lý truyện này, hãy dừng trước khi đổi chế độ hoặc chương")
+            save(key, asked)
+        elif name == "scene" and key:
+            save_scene(key, asked)
+        elif name == "rewrite" and key:
+            return story.rewrite(key, asked["id"], str(asked.get("request") or ""))
+        elif name == "describe" and key:
+            data = project.load(key)
+            scene = next((s for s in data["scenes"] if s["id"] == asked["id"]), None)
+            if not scene:
+                raise ValueError("Không có cảnh này")
+            art, notes = images.references(data, scene)
+            return {"prompt": images.describe(data, scene, notes), "art": [a["file"] for a in art]}
+        elif name == "delete" and key:
+            if STATE["running"] and STATE["key"] == key:
+                raise Busy("Đang xử lý truyện này, hãy dừng trước")
+            project.remove(key)
+        else:
+            raise ValueError("Không có chức năng này")
+
+
+def running(port: int) -> bool:
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/hello", timeout=2) as reply:
+            return json.load(reply).get("app") == "NovelReel"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def serve(port: int = 8777, open_page: bool = False, host: str = "127.0.0.1") -> None:
+    address = f"http://127.0.0.1:{port}"
+    if running(port):
+        print(f"NovelReel đang chạy sẵn ở {address}")
+        if open_page:
+            webbrowser.open(address)
+        return
+    logging.getLogger("novelreel").addHandler(Progress(logging.INFO))
+    server = Server((host, port), Handler)
+    print(f"Mở {address}  (Ctrl+C để dừng)")
+    if open_page:
+        threading.Timer(0.3, webbrowser.open, (address,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
