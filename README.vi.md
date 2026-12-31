@@ -152,7 +152,7 @@ Mỗi dự án cho ra `video.mp4`, `video.srt`, `thumbnail.jpg` và `description
 | --- | --- |
 | Kịch bản bám nguyên văn và bước đối chiếu | Chạy thật bằng Claude với cùng truyện ngắn đó. Truyện dài mới qua test tự động |
 | Chiều sâu, cận cảnh, mưa, tuyết, hoa, tàn lửa | Đã dựng và xem khung hình trên tranh thật |
-| Vẽ bằng Kaggle | **Chưa chạy trên Kaggle thật.** Mới thử với công cụ Kaggle giả lập |
+| Vẽ bằng Kaggle | Đã chạy trên Kaggle thật: 5 cảnh ngang hết 15,6 phút tính cả mở máy, khoảng 2 phút mỗi tranh trên mỗi GPU T4 (có hai GPU) |
 | Cloudflare, notebook Colab | Mới qua test tự động, chưa chạy với tài khoản thật |
 | Giọng Google và VieNeu | Mới thử với máy chủ giả |
 | Đọc truyện, hồ sơ nhân vật, nhận người trong tranh, kịch bản cả ba chế độ | Chạy thật bằng Claude với một truyện ngắn ba chương |

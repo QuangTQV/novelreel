@@ -160,7 +160,7 @@ Each project produces `video.mp4`, `video.srt`, `thumbnail.jpg` and `description
 | Reading, characters, matching art, all three scripts | Run with Claude on one short story of three chapters |
 | Scripts based on the original text, and the check against it | Run with Claude on the same short story. Long novels: automated tests only |
 | Depth, close views, rain, snow, petals, embers | Rendered on real art and checked frame by frame |
-| Drawing on Kaggle | **Not yet run on the real Kaggle.** Tested with a simulated Kaggle tool |
+| Drawing on Kaggle | Run on the real Kaggle: 5 landscape scenes in 15.6 minutes including start-up, about 2 minutes per picture on each of the two T4 GPUs |
 | Cloudflare, Colab notebook | Automated tests only, not yet run with a real account |
 | Google and VieNeu voices | Tested with a fake server only |
 | Voice, subtitles, video | Run on Windows with Edge voices: a 254-second video with depth and effects rendered in 209 seconds on a 4-core i5-1135G7, while other checks were running |

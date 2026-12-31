@@ -843,3 +843,14 @@ def test_colab_notebook_goes_out_and_pictures_come_back(tmp_path, monkeypatch):
     assert sum(bool(s["picture"]) for s in scenes) == len(scenes) - 1 and not list(tmp_path.rglob("ngoài.jpg"))
     with pytest.raises(ValueError, match="chưa tải notebook"):
         colab.bring(key, packed.getvalue())
+
+
+def test_guessed_looks_give_way_to_the_reference_art():
+    person = {"name": "Pepper", "look": "brown hair, black dress (assumed), green eyes (assumed)", "states": [{"from": 2, "look": "torn cloak"}]}
+    data = {"people": [person], "places": [], "style": ""}
+    scene = {"people": ["Pepper"], "place": "", "image": "She waits.", "chapter": 0, "at": 2}
+    with_art = images.describe(data, scene, ["shows the character Pepper"])
+    assert "brown hair" in with_art and "torn cloak" in with_art and "exactly once" in with_art
+    assert "black dress" not in with_art and "green eyes" not in with_art
+    assert "black dress" in images.describe(data, scene, ["shows only the art style to imitate"])
+    assert "black dress" in images.describe(data, scene, ["shows the character Peppermint"])

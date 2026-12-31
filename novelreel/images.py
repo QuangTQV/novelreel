@@ -218,16 +218,32 @@ def references(data: dict, scene: dict) -> tuple[list[dict], list[str]]:
 STYLE = "polished Japanese light novel illustration, clean line art, soft cel shading, expressive anime characters, cinematic lighting"
 
 
+def _shown(name: str, notes: list[str]) -> bool:
+    """Nhân vật này có tranh mẫu gửi kèm không."""
+    return any(re.search(rf"(?:character|and) {re.escape(name)}(?!\w)", n) for n in notes)
+
+
+def _known(look: str) -> str:
+    """Bỏ các chi tiết AI tự đoán từ chữ truyện: đã có tranh mẫu thì để tranh quyết định, kẻo lời đoán lấn át tranh gốc."""
+    base, mark, now = look.partition(". At this point")
+    return ", ".join(part.strip() for part in re.split(r"[,;]", base) if part.strip() and "assumed" not in part.lower()) + mark + now
+
+
 def describe(data: dict, scene: dict, notes: list[str]) -> str:
     people = {p["name"]: p for p in data["people"]}
     place = next((p for p in data["places"] if p["name"] == scene["place"]), None)
     lines = [f"Reference image {n} {note}." for n, note in enumerate(notes, 1)]
     if notes:
-        lines.append("Keep each character's face, hairstyle, hair color, eye color and outfit identical to their reference, but draw a new pose, expression and composition for this scene.")
+        lines.append("Keep each character's face, hairstyle, hair color, eye color, outfit and any hat or accessories identical to their reference, but draw a new pose, expression and composition for this scene.")
     lines.append(f"Scene: {scene['image']}")
+    if scene["people"]:
+        lines.append(f"Draw each of these characters exactly once, never duplicated: {', '.join(scene['people'])}.")
     chapter = scene.get("at") or scene["chapter"]
     for name in scene["people"]:
-        if text := look_at(people.get(name, {}), chapter):
+        text = look_at(people.get(name, {}), chapter)
+        if _shown(name, notes):
+            text = _known(text)
+        if text:
             lines.append(f"{name}: {text}")
             if "At this point" in text and notes:
                 lines.append(f"For {name}, the current description overrides the outfit and condition shown in the reference.")
